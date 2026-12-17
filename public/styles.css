@@ -88,7 +88,7 @@ button { font: inherit; cursor: pointer; }
   padding: 14px 15px; box-shadow: var(--shadow); text-align: left;
   transition: .15s; position: relative; overflow: hidden;
   /* карточка KPI — это <button>: сбрасываем вид кнопки по умолчанию */
-  font: inherit; color: inherit; width: 100%; cursor: pointer;
+  font: inherit; color: inherit; width: 100%;
 }
 .kpi.clickable { cursor: pointer; }
 .kpi:hover { border-color: #39435a; transform: translateY(-1px); }

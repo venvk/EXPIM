@@ -1,7 +1,5 @@
-// ============================================================================
 //  HTTP-сервер прототипа: REST API + отдача статики.
-//  Зависимостей нет — только стандартная библиотека Node.
-// ============================================================================
+//  Зависимостей нет, только стандартная библиотека Node.
 
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
@@ -10,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, extname, normalize } from 'node:path';
 import {
   openDb, seedDb, rebuild, addReceipt, addSale, addReturn,
+  allSettings, setSetting, logAudit, getAudit,
 } from './db.js';
 import {
   getSummary, getPnlBreakdown, getExpenses, getReceipts, getSales,
@@ -27,11 +26,22 @@ const DB_FILE = process.env.EXPIM_DB ?? join(ROOT, 'data', 'expim.db');
 const PORT = Number(process.env.PORT ?? 3000);
 
 // ------------------------------------------------------------------ доступ
-// Демо-режим: токены не заданы — API открыт (прототип для локального запуска).
-// EXPIM_TOKEN       — если задан, любой /api-запрос требует Bearer-токен.
-// EXPIM_ADMIN_TOKEN — если задан, сброс данных (/api/reset) требует его.
-const AUTH_TOKEN = process.env.EXPIM_TOKEN ?? '';
-const ADMIN_TOKEN = process.env.EXPIM_ADMIN_TOKEN ?? '';
+// Три роли: viewer, только чтение, operator, операции с данными,
+// admin, сброс, настройки и журнал действий.
+//   EXPIM_VIEWER_TOKEN / EXPIM_OPERATOR_TOKEN / EXPIM_ADMIN_TOKEN
+// Совместимость: EXPIM_TOKEN, один токен на все роли.
+// Ни один токен не задан, демо-режим: API открыт (локальный прототип).
+const TOKENS = {
+  viewer: process.env.EXPIM_VIEWER_TOKEN ?? '',
+  operator: process.env.EXPIM_OPERATOR_TOKEN ?? '',
+  admin: process.env.EXPIM_ADMIN_TOKEN ?? '',
+};
+const LEGACY_TOKEN = process.env.EXPIM_TOKEN ?? '';
+const AUTH_ENABLED = Boolean(
+  LEGACY_TOKEN || TOKENS.viewer || TOKENS.operator || TOKENS.admin,
+);
+const ROLE_RANK = { viewer: 1, operator: 2, admin: 3 };
+const ROLE_LABEL = { viewer: 'наблюдатель', operator: 'оператор', admin: 'администратор' };
 
 const safeEqual = (a, b) => {
   const x = Buffer.from(String(a));
@@ -43,18 +53,36 @@ const bearer = (req) => {
   return raw.startsWith('Bearer ') ? raw.slice(7) : '';
 };
 
-/** @returns {null | {status:number, message:string}} */
-function authorize(req, path) {
+/** Роль запроса по его токену, либо null. */
+function roleOf(req) {
   const token = bearer(req) || req.headers['x-admin-token'] || '';
-  if (path === '/api/reset') {
-    if (!ADMIN_TOKEN && !AUTH_TOKEN) return null; // демо-режим
-    const expected = ADMIN_TOKEN || AUTH_TOKEN;
-    return safeEqual(token, expected)
-      ? null
-      : { status: 403, message: 'Сброс данных требует прав администратора' };
+  if (!token) return null;
+  if (LEGACY_TOKEN && safeEqual(token, LEGACY_TOKEN)) return 'admin';
+  for (const role of ['admin', 'operator', 'viewer']) {
+    if (TOKENS[role] && safeEqual(token, TOKENS[role])) return role;
   }
-  if (!AUTH_TOKEN) return null;
-  return safeEqual(token, AUTH_TOKEN) ? null : { status: 401, message: 'Требуется токен доступа' };
+  return null;
+}
+
+/** Минимальная роль для запроса. Чтение, viewer, операции, operator. */
+function requiredRole(path, method) {
+  if (path === '/api/audit' || path === '/api/reset') return 'admin';
+  if (path === '/api/settings') return method === 'GET' ? 'viewer' : 'admin';
+  if (method === 'GET') return 'viewer';
+  if (/^\/api\/(receipts|sales|returns|sync)$/.test(path)) return 'operator';
+  return 'admin';
+}
+
+/** @returns {{role:string} | {status:number, message:string}} */
+function authorize(req, path, method) {
+  if (!AUTH_ENABLED) return { role: 'admin' }; // демо-режим
+  const role = roleOf(req);
+  if (!role) return { status: 401, message: 'Требуется токен доступа' };
+  const need = requiredRole(path, method);
+  if (ROLE_RANK[role] < ROLE_RANK[need]) {
+    return { status: 403, message: `Недостаточно прав: требуется роль «${ROLE_LABEL[need]}»` };
+  }
+  return { role };
 }
 
 // ------------------------------------------------------------------ запуск
@@ -92,11 +120,11 @@ export function createApp({ seed = true } = {}) {
 // -------------------------------------------------------------------- API
 async function handleApi(db, req, res, url) {
   const path = url.pathname;
-  const denied = authorize(req, path);
-  if (denied) return sendJson(res, denied.status, { error: denied.message });
+  const method = req.method;
+  const auth = authorize(req, path, method);
+  if (auth.status) return sendJson(res, auth.status, { error: auth.message });
   const q = Object.fromEntries(url.searchParams);
   const filters = { from: q.from || null, to: q.to || null };
-  const method = req.method;
 
   if (method === 'GET' && path === '/api/meta') {
     return sendJson(res, 200, {
@@ -137,13 +165,25 @@ async function handleApi(db, req, res, url) {
     return sendJson(res, 200, getStock(db));
   }
   if (method === 'GET' && path === '/api/ledger') {
-    return sendJson(res, 200, getLedger(db, { ...filters, account: q.account, limit: q.limit, offset: q.offset }));
+    return sendJson(res, 200, getLedger(db, { ...filters, account: q.account, sourceType: q.sourceType, limit: q.limit, offset: q.offset }));
   }
   if (method === 'GET' && path === '/api/anomalies') {
     return sendJson(res, 200, getAnomalies(db));
   }
   if (method === 'GET' && path === '/api/reconciliation') {
     return sendJson(res, 200, getReconciliation(db, filters));
+  }
+  if (method === 'GET' && path === '/api/settings') {
+    const settings = allSettings(db);
+    return sendJson(res, 200, {
+      settings,
+      tax_rate_pct: Number(settings.tax_rate_pct ?? 0),
+      tax_enabled: Number(settings.tax_rate_pct ?? 0) > 0,
+    });
+  }
+  if (method === 'GET' && path === '/api/audit') {
+    // Журнал действий: кто и что менял. Доступ, только администратор.
+    return sendJson(res, 200, { rows: getAudit(db, Number(q.limit) || 100) });
   }
   if (method === 'GET' && path === '/api/sql-report') {
     // Демонстрация отчётного SQL-запроса как отдельного артефакта.
@@ -175,6 +215,10 @@ async function handleApi(db, req, res, url) {
     const id = addReceipt(db, body);
     const productId = db.prepare('SELECT product_id FROM receipts WHERE id = ?').get(id).product_id;
     const { anomalies, invariants } = rebuild(db, { products: [productId] });
+    logAudit(db, {
+      actor: auth.role, role: auth.role, action: 'create', entity: 'receipt', entityId: id,
+      details: `${body.date}, ${body.qty} × ${body.unit_cost} ₽`,
+    });
     return sendJson(res, 201, { id, anomalies, invariants, summary: getSummary(db, {}) });
   }
 
@@ -195,6 +239,10 @@ async function handleApi(db, req, res, url) {
     const id = addSale(db, body);
     const productId = db.prepare('SELECT product_id FROM sales WHERE id = ?').get(id).product_id;
     const { anomalies, invariants } = rebuild(db, { products: [productId] });
+    logAudit(db, {
+      actor: auth.role, role: auth.role, action: 'create', entity: 'sale', entityId: id,
+      details: `${body.date}, ${body.qty} × ${body.unit_price} ₽`,
+    });
     return sendJson(res, 201, { id, anomalies, invariants, summary: getSummary(db, {}) });
   }
 
@@ -217,7 +265,7 @@ async function handleApi(db, req, res, url) {
         }),
       });
     }
-    // Заодно забираем отчёты площадок о начислениях — для сверки.
+    // Заодно забираем отчёты площадок о начислениях, для сверки.
     for (const code of ['OZON', 'WB']) {
       const report = mockPayouts(code, period);
       if (report) ingestPayout(db, report);
@@ -245,6 +293,10 @@ async function handleApi(db, req, res, url) {
         }),
       });
     }
+    logAudit(db, {
+      actor: auth.role, role: auth.role, action: 'sync', entity: 'marketplace',
+      details: `период ${period.from} — ${period.to}${body.backdatedFix ? ', с правкой задним числом' : ''}`,
+    });
     return sendJson(res, 200, {
       results,
       sync_runs: db.prepare('SELECT * FROM sync_runs ORDER BY id DESC LIMIT 8').all(),
@@ -309,7 +361,46 @@ async function handleApi(db, req, res, url) {
         : Number(body.unit_price),
     });
     const { anomalies, invariants } = rebuild(db, { products: [sale.product_id] });
+    logAudit(db, {
+      actor: auth.role, role: auth.role, action: 'create', entity: 'return',
+      entityId: id, details: `продажа #${sale.id}, ${qty} шт`,
+    });
     return sendJson(res, 201, { id, anomalies, invariants, summary: getSummary(db, {}) });
+  }
+
+  if (method === 'POST' && path === '/api/settings') {
+    const body = await readBody(req);
+    if (!isObject(body)) return sendJson(res, 400, { error: 'Тело запроса должно быть объектом' });
+    const patch = {};
+    if (body.tax_rate_pct !== undefined && body.tax_rate_pct !== '') {
+      const n = Number(body.tax_rate_pct);
+      if (!Number.isFinite(n) || n < 0 || n > 100) {
+        return sendJson(res, 400, { error: 'Ставка налога: число от 0 до 100' });
+      }
+      patch.tax_rate_pct = String(n);
+    }
+    if (body.tax_base !== undefined && body.tax_base !== '') {
+      const allowed = ['revenue', 'gross'];
+      if (!allowed.includes(String(body.tax_base))) {
+        return sendJson(res, 400, { error: 'База налога: revenue или gross' });
+      }
+      patch.tax_base = String(body.tax_base);
+    }
+    if (!Object.keys(patch).length) {
+      return sendJson(res, 400, { error: 'Нечего менять: ожидается tax_rate_pct или tax_base' });
+    }
+    for (const [key, value] of Object.entries(patch)) setSetting(db, key, value);
+    // Налог, это проводки, поэтому после смены ставки пересчитываем журнал.
+    const { anomalies } = rebuild(db);
+    logAudit(db, {
+      actor: auth.role, role: auth.role, action: 'settings', entity: 'settings',
+      details: Object.entries(patch).map(([k, v]) => `${k}=${v}`).join(', '),
+    });
+    return sendJson(res, 200, {
+      settings: allSettings(db),
+      anomalies,
+      summary: getSummary(db, {}),
+    });
   }
 
   if (method === 'POST' && path === '/api/reset') {
@@ -318,6 +409,7 @@ async function handleApi(db, req, res, url) {
     db.exec('DELETE FROM raw_events; DELETE FROM sync_runs; DELETE FROM sync_state;');
     const data = JSON.parse(readFileSync(join(ROOT, 'data', 'seed.json'), 'utf8'));
     seedDb(db, data);
+    logAudit(db, { actor: auth.role, role: auth.role, action: 'reset', entity: 'database' });
     return sendJson(res, 200, { ok: true, summary: getSummary(db, {}) });
   }
 
@@ -439,10 +531,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { server } = createApp();
   server.listen(PORT, () => {
     console.log(`\n  EXPIM · аналитика  →  http://localhost:${PORT}`);
+    const roles = Object.entries(TOKENS)
+      .filter(([, token]) => token)
+      .map(([role]) => ROLE_LABEL[role]);
     console.log(
-      AUTH_TOKEN || ADMIN_TOKEN
-        ? `  доступ: токен включён${ADMIN_TOKEN ? ', сброс данных только с токеном администратора' : ''}`
-        : '  доступ: демо-режим без токена (EXPIM_TOKEN / EXPIM_ADMIN_TOKEN не заданы)\n',
+      AUTH_ENABLED
+        ? `  доступ: роли ${roles.length ? roles.join(', ') : 'не заданы'} (токены EXPIM_VIEWER_TOKEN / EXPIM_OPERATOR_TOKEN / EXPIM_ADMIN_TOKEN)\n`
+        : '  доступ: демо-режим без токена (переменные EXPIM_*_TOKEN не заданы)\n',
     );
   });
 }

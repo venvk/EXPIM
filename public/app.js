@@ -1,9 +1,7 @@
-// ============================================================================
 //  Клиент. Без фреймворков и сборки: ES-модуль + fetch.
 //  Интерфейс отвечает собственнику за минуту на пять вопросов:
 //  сколько заработали, что приносит прибыль, куда уходят деньги,
 //  сколько денег в остатках и из каких операций сложилась цифра.
-// ============================================================================
 
 const $ = (sel, root = document) => root.querySelector(sel);
 // Уважаем системную настройку «уменьшить движение».
@@ -108,23 +106,35 @@ function renderKpis(s, salesCount) {
       sub: `валовая маржа ${pct(s.gross_margin_pct)}`, drill: { title: 'Валовая прибыль = выручка − себестоимость', pnl: true } },
     { key: 'expenses', cls: 'warn', label: 'Расходы площадок', value: money(s.expenses),
       sub: s.revenue ? `${num((s.expenses / s.revenue) * 100)} % выручки${cmp(s.expenses, s.prev?.expenses)}` : '—', drill: { expenses: true } },
+    // Налог показывается отдельной карточкой только когда он включён в настройках.
+    ...(s.tax > 0
+      ? [{ key: 'tax', cls: 'warn', label: 'Налог', value: money(s.tax),
+          sub: `ставка ${num(s.tax_rate_pct ?? 0)} %`,
+          drill: { title: 'Налог: начисления за период', sourceType: 'tax' } }]
+      : []),
     { key: 'profit', cls: s.profit >= 0 ? 'good' : 'bad', label: 'Чистая прибыль', value: money(s.profit),
       sub: `маржа ${pct(s.margin_pct)}${cmp(s.profit, s.prev?.profit)}`, drill: { title: 'Чистая прибыль: полная расшифровка', pnl: true } },
     { key: 'stock', cls: '', label: 'Деньги в остатках', value: money(s.stock_value),
       sub: `${num(s.stock_qty)} шт на складе`, tab: 'stock' },
   ];
+  // Карточка становится кнопкой только если за ней есть действие: кнопка,
+  // которая ничего не делает,, лишний шаг для клавиатуры и скринридера.
+  const interactive = (c) => Boolean(c.tab || c.drill);
+  const inner = (c) => `<span class="lbl">${esc(c.label)} <span class="hint" aria-hidden="true">↗</span></span>
+      <span class="val">${esc(c.value)}</span>
+      <span class="sub">${esc(c.sub)}</span>`;
   $('#kpis').innerHTML = cards
-    .map((c) => `<button type="button" class="kpi clickable ${c.cls}" data-kpi="${c.key}" aria-label="${esc(c.label)}: ${esc(c.value)}. ${esc(c.sub)}. Открыть детализацию">
-        <span class="lbl">${esc(c.label)} <span class="hint" aria-hidden="true">↗</span></span>
-        <span class="val">${esc(c.value)}</span>
-        <span class="sub">${esc(c.sub)}</span>
-      </button>`)
+    .map((c) => (interactive(c)
+      ? `<button type="button" class="kpi clickable ${c.cls}" data-kpi="${c.key}" aria-label="${esc(c.label)}: ${esc(c.value)}. ${esc(c.sub)}. Открыть детализацию">${inner(c)}</button>`
+      : `<div class="kpi ${c.cls}">${inner(c)}</div>`))
     .join('');
 
   for (const c of cards) {
+    if (!interactive(c)) continue;
     $(`[data-kpi="${c.key}"]`).onclick = () => {
       if (c.tab) { state.tab = c.tab; syncTabs(); renderTab(); scrollTo('#tab-content'); }
-      else if (c.drill.account) openDrill(c.drill.title, c.drill.account);
+      else if (c.drill.sourceType) openDrill(c.drill.title, { sourceType: c.drill.sourceType });
+      else if (c.drill.account) openDrill(c.drill.title, { account: c.drill.account });
       else if (c.drill.expenses) openExpenses();
       else openPnl(c.drill.title);
     };
@@ -408,8 +418,9 @@ function toast(text, ms = 3400) {
 }
 
 // --- детализация статьи журнала
-async function openDrill(title, account) {
-  const rows = await api(`/api/ledger?${qs({ account })}`);
+async function openDrill(title, params = {}) {
+  const query = typeof params === 'string' ? { account: params } : params;
+  const rows = await api(`/api/ledger?${qs(query)}`);
   const total = rows.reduce((a, e) => a + e.amount, 0);
   openModal(`
     <header><div><h3>${esc(title)}</h3>
@@ -436,6 +447,10 @@ function openPnl(title) {
       <tr><td><b>Валовая прибыль</b></td><td class="num"><b>${money2(s.gross_profit)}</b></td></tr>
       ${state.data.expenses.by_kind.map((k) => `<tr><td class="muted">${esc(KIND[k.kind] ?? k.kind)}</td><td class="num neg">− ${money2(k.amount)}</td></tr>`).join('')}
       <tr><td>Расходы площадок, всего</td><td class="num neg">− ${money2(s.expenses)}</td></tr>
+      ${s.tax > 0
+        ? `<tr><td class="muted">Прибыль до налога</td><td class="num">${money2(s.profit_before_tax)}</td></tr>
+      <tr><td>Налог (${num(s.tax_rate_pct ?? 0)} %)</td><td class="num neg">− ${money2(s.tax)}</td></tr>`
+        : ''}
       <tr><td><b>Чистая прибыль</b></td><td class="num ${sc(s.profit)}"><b>${money2(s.profit)}</b></td></tr>
       <tr><td class="muted">Маржинальность</td><td class="num">${pct(s.margin_pct)}</td></tr>
     </tbody></table>

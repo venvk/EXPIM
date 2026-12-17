@@ -1,8 +1,6 @@
-// ============================================================================
 //  Слой доступа к данным: открытие БД, справочники, пересчёт FIFO и журнала
-//  проводок. Всё синхронно (node:sqlite) — для прототипа это плюс: любой
+//  проводок. Всё синхронно (node:sqlite), для прототипа это плюс: любой
 //  API-запрос видит согласованное состояние сразу после пересчёта.
-// ============================================================================
 
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
@@ -16,7 +14,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
 
 // ---------------------------------------------------------------------------
-//  Миграции. Версия хранится в PRAGMA user_version — так схему можно менять на
+//  Миграции. Версия хранится в PRAGMA user_version, так схему можно менять на
 //  работающей базе, не пересоздавая её. Каждая миграция применяется один раз
 //  и в транзакции: упавшая миграция не оставит базу в промежуточном состоянии.
 // ---------------------------------------------------------------------------
@@ -51,7 +49,81 @@ export const MIGRATIONS = [
         ON payouts(marketplace_id, period_from, period_to);
     `),
   },
+  {
+    version: 4,
+    name: 'настройки (ставка налога и база)',
+    up: (db) => db.exec(`
+      CREATE TABLE IF NOT EXISTS settings (
+        key        TEXT PRIMARY KEY,
+        value      TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT OR IGNORE INTO settings(key, value) VALUES ('tax_rate_pct', '0');
+      INSERT OR IGNORE INTO settings(key, value) VALUES ('tax_base', 'revenue');
+      INSERT OR IGNORE INTO settings(key, value) VALUES ('company_name', 'EXPIM');
+    `),
+  },
+  {
+    version: 5,
+    name: 'журнал действий пользователей',
+    up: (db) => db.exec(`
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id        INTEGER PRIMARY KEY,
+        at        TEXT NOT NULL DEFAULT (datetime('now')),
+        actor     TEXT,
+        role      TEXT,
+        action    TEXT NOT NULL,
+        entity    TEXT,
+        entity_id INTEGER,
+        details   TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at DESC);
+    `),
+  },
 ];
+
+// ---------------------------------------------------------------------------
+//  Настройки. Налоги по умолчанию выключены (ставка 0), пока собственник не
+//  включит их сам, отчётность не меняется.
+// ---------------------------------------------------------------------------
+export function getSetting(db, key, fallback = null) {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return row ? row.value : fallback;
+}
+
+export function setSetting(db, key, value) {
+  db.prepare(
+    `INSERT INTO settings(key, value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
+  ).run(String(key), String(value));
+}
+
+export function allSettings(db) {
+  return Object.fromEntries(
+    db.prepare('SELECT key, value FROM settings ORDER BY key').all().map((r) => [r.key, r.value]),
+  );
+}
+
+/** Ставка налога в процентах: 0, если не настроена или задана некорректно. */
+export function taxRatePct(db) {
+  const n = Number(getSetting(db, 'tax_rate_pct', '0'));
+  return Number.isFinite(n) && n > 0 && n <= 100 ? n : 0;
+}
+
+// ---------------------------------------------------------------------------
+//  Журнал действий: кто и что изменил. Пишется на каждую успешную мутацию.
+// ---------------------------------------------------------------------------
+export function logAudit(db, { actor = null, role = null, action, entity = null, entityId = null, details = null }) {
+  db.prepare(
+    `INSERT INTO audit_log(actor, role, action, entity, entity_id, details)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(actor, role, action, entity, entityId, details);
+}
+
+export function getAudit(db, limit = 100) {
+  const n = Math.min(Math.max(Number(limit) || 100, 1), 1000);
+  return db.prepare(`SELECT * FROM audit_log ORDER BY id DESC LIMIT ${n}`).all();
+}
 
 export function migrate(db, { quiet = false } = {}) {
   const current = db.prepare('PRAGMA user_version').get().user_version;
@@ -95,7 +167,7 @@ export function ensureProduct(db, ref) {
     .prepare('SELECT id FROM products WHERE sku = ? OR name = ?')
     .get(String(ref), String(ref));
   if (byKey) return byKey.id;
-  // «Б» должно находить «Товар Б» — иначе легко создать дубль товара.
+  // «Б» должно находить «Товар Б», иначе легко создать дубль товара.
   const bySuffix = db
     .prepare(
       `SELECT id FROM products
@@ -259,12 +331,12 @@ function ensureSupplier(db, name) {
 /**
  * Пересчёт производных данных.
  * @param {object} [opts]
- * @param {number[]|null} [opts.products] — если задан, пересчитываются только эти
+ * @param {number[]|null} [opts.products], если задан, пересчитываются только эти
  *   товары (FIFO считается по товару независимо, поэтому это корректно и в разы
  *   быстрее на больших историях). Инварианты проверяются всегда по всей базе.
  */
 export function rebuild(db, { products = null } = {}) {
-  // Весь пересчёт — одна транзакция: при ошибке база остаётся в прежнем
+  // Весь пересчёт, одна транзакция: при ошибке база остаётся в прежнем
   // согласованном состоянии, а не в полупересчитанном.
   const own = !db.isTransaction;
   if (own) db.exec('BEGIN');
@@ -278,7 +350,7 @@ export function rebuild(db, { products = null } = {}) {
   }
 }
 
-/** Область пересчёта: null — вся база, массив — только перечисленные товары. */
+/** Область пересчёта: null, вся база, массив, только перечисленные товары. */
 function scopeInfo(products) {
   if (!products) return { scoped: false, empty: false, ids: [], params: [], marks: '' };
   const ids = [...new Set(products.map(Number).filter((n) => Number.isFinite(n)))];
@@ -295,14 +367,14 @@ function scopeInfo(products) {
 function rebuildInner(db, products) {
   const s = scopeInfo(products);
   if (s.empty) {
-    // Ни одна операция не относится к указанным товарам — пересчитывать нечего.
+    // Ни одна операция не относится к указанным товарам, пересчитывать нечего.
     return { anomalies: [], invariants: assertInvariants(db) };
   }
   const byProduct = s.scoped ? ` AND product_id IN ${s.marks}` : '';
   const bySaleProduct = s.scoped ? ` AND s.product_id IN ${s.marks}` : '';
   const byReturnProduct = s.scoped ? ` AND rt.product_id IN ${s.marks}` : '';
 
-  // 0. Прошлая расшифровка FIFO в области пересчёта — обязательно ДО удаления
+  // 0. Прошлая расшифровка FIFO в области пересчёта, обязательно ДО удаления
   //    партий возвратов, иначе внешний ключ fifo_consumptions.receipt_id
   //    не даст их удалить.
   db.prepare(
@@ -368,7 +440,7 @@ function rebuildInner(db, products) {
   rebuildLedger(db, { products });
 
   // 4. Законы модели проверяются по всей базе. Нарушение бросает исключение,
-  //    и транзакция откатывается целиком — некорректные показатели не запишутся.
+  //    и транзакция откатывается целиком, некорректные показатели не запишутся.
   const invariants = assertInvariants(db);
 
   return { anomalies, invariants };
@@ -386,7 +458,7 @@ function averageStockCost(db, productId) {
 
 /**
  * Журнал проводок. Соглашение о знаках: выручка «+», себестоимость и расходы
- * «−». Тогда прибыль = SUM(amount) — и любую цифру отчёта можно развернуть
+ * «−». Тогда прибыль = SUM(amount), и любую цифру отчёта можно развернуть
  * до конкретных операций (требование «детализация расчётов»).
  */
 export function rebuildLedger(db, { products = null } = {}) {
@@ -464,6 +536,30 @@ export function rebuildLedger(db, { products = null } = {}) {
     );
   }
 
+  // Налог. По умолчанию ставка 0, проводок нет и отчётность не меняется.
+  // Проводка на каждую продажу, чтобы налог разворачивался до операции.
+  const rate = taxRatePct(db);
+  if (rate > 0) {
+    const taxBaseOf = (qty, price) => round(qty * price);
+    for (const sale of db
+      .prepare(`SELECT * FROM sales WHERE 1 = 1${byProduct}`)
+      .all(...s.params)) {
+      const base = taxBaseOf(sale.qty, sale.unit_price);
+      const amount = round((base * rate) / 100);
+      if (amount === 0) continue;
+      ins.run(
+        sale.date,
+        'expense',
+        round(-amount),
+        sale.product_id,
+        sale.marketplace_id,
+        'tax',
+        sale.id,
+        `Налог ${rate}%: ${base} ₽`,
+      );
+    }
+  }
+
   const returns = db
     .prepare(
       `SELECT rt.id, rt.date, rt.qty, rt.unit_price, rt.product_id, rt.marketplace_id,
@@ -485,7 +581,7 @@ export function rebuildLedger(db, { products = null } = {}) {
       r.id,
       `Возврат: ${r.qty} × ${r.unit_price} ₽`,
     );
-    // Товар снова на складе — списанная ранее себестоимость восстанавливается.
+    // Товар снова на складе, списанная ранее себестоимость восстанавливается.
     // Без этой проводки единица была бы посчитана и в расходах, и в запасе.
     if (r.lot_cost) {
       ins.run(
@@ -499,6 +595,23 @@ export function rebuildLedger(db, { products = null } = {}) {
         `Возврат себестоимости: ${r.qty} × ${r.lot_cost} ₽`,
       );
     }
+    // Возврат уменьшает базу налога, начисленный налог по этой продаже
+    // сторнируется пропорционально возвращённому количеству.
+    if (rate > 0) {
+      const refund = round((round(r.qty * r.unit_price) * rate) / 100);
+      if (refund !== 0) {
+        ins.run(
+          r.date,
+          'expense',
+          refund,
+          r.product_id,
+          r.marketplace_id,
+          'tax_refund',
+          r.id,
+          `Возврат налога ${rate}%: ${round(r.qty * r.unit_price)} ₽`,
+        );
+      }
+    }
   }
 }
 
@@ -508,7 +621,7 @@ function round(n) {
 
 /**
  * Политика хранения сырых событий: удаляются старые ревизии, последняя
- * ревизия каждой операции остаётся всегда — на ней держится проекция.
+ * ревизия каждой операции остаётся всегда, на ней держится проекция.
  * Без этого raw_events растёт бесконечно.
  */
 export function pruneRawEvents(db, { keepDays = 90 } = {}) {

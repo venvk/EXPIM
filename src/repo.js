@@ -1,8 +1,6 @@
-// ============================================================================
 //  Отчётный слой. Все цифры интерфейса берутся отсюда.
 //  Источники: v_sales_pnl (продажа + FIFO-себестоимость + расходы),
 //  ledger_entries (журнал проводок для детализации), v_stock_lots (остатки).
-// ============================================================================
 
 function period(alias, from, to) {
   const where = [];
@@ -23,7 +21,7 @@ function shiftIso(iso, days) {
   return isoOf(d);
 }
 
-/** Предыдущее окно той же длины — для сравнения «стало / было». */
+/** Предыдущее окно той же длины, для сравнения «стало / было». */
 function previousPeriod(from, to) {
   if (!from || !to) return null;
   const days = Math.round(
@@ -34,7 +32,19 @@ function previousPeriod(from, to) {
   return { from: shiftIso(prevTo, -(days - 1)), to: prevTo };
 }
 
-/** Финансовый итог за окно — единственный источник всех денежных KPI. */
+/** Ставка налога из настроек. 0, налог выключен (поведение по умолчанию). */
+function taxRatePct(db) {
+  try {
+    const n = Number(
+      db.prepare("SELECT value FROM settings WHERE key = 'tax_rate_pct'").get()?.value ?? 0,
+    );
+    return Number.isFinite(n) && n > 0 && n <= 100 ? n : 0;
+  } catch {
+    return 0; // база старше миграции настроек
+  }
+}
+
+/** Финансовый итог за окно, единственный источник всех денежных KPI. */
 function financeTotals(db, from, to) {
   const p = period('l', from, to);
   const fin = db
@@ -42,7 +52,8 @@ function financeTotals(db, from, to) {
       `SELECT
          COALESCE(SUM(CASE WHEN account = 'revenue' THEN amount END), 0) AS revenue,
          COALESCE(-SUM(CASE WHEN account = 'cogs'    THEN amount END), 0) AS cogs,
-         COALESCE(-SUM(CASE WHEN account = 'expense' THEN amount END), 0) AS expenses
+         COALESCE(-SUM(CASE WHEN account = 'expense' AND source_type NOT LIKE 'tax%' THEN amount END), 0) AS expenses,
+         COALESCE(-SUM(CASE WHEN account = 'expense' AND source_type LIKE 'tax%' THEN amount END), 0) AS tax
        FROM ledger_entries l
        WHERE 1 = 1 ${p.clause}`,
     )
@@ -51,8 +62,10 @@ function financeTotals(db, from, to) {
   const revenue = round(fin.revenue);
   const cogs = round(fin.cogs);
   const expenses = round(fin.expenses);
+  const tax = round(fin.tax);
   const gross = round(revenue - cogs);
-  const profit = round(gross - expenses);
+  const beforeTax = round(gross - expenses);
+  const profit = round(beforeTax - tax);
 
   return {
     revenue,
@@ -60,6 +73,9 @@ function financeTotals(db, from, to) {
     gross_profit: gross,
     gross_margin_pct: revenue ? round((gross / revenue) * 100) : 0,
     expenses,
+    tax,
+    tax_rate_pct: taxRatePct(db),
+    profit_before_tax: beforeTax,
     profit,
     margin_pct: revenue ? round((profit / revenue) * 100) : 0,
   };
@@ -98,7 +114,7 @@ export function getSummary(db, { from, to } = {}) {
 }
 
 // --------------------------------------------------- разрез товар/площадка
-// Считается из журнала проводок — из того же источника, что и KPI-сводка,
+// Считается из журнала проводок, из того же источника, что и KPI-сводка,
 // поэтому итог по разрезу всегда сходится со сводкой (в т.ч. с возвратами).
 export function getPnlBreakdown(db, { from, to, groupBy = 'product' } = {}) {
   const p = period('l', from, to);
@@ -315,9 +331,10 @@ export function getStock(db) {
 }
 
 // ------------------------------------------------------------- журнал проводок
-export function getLedger(db, { from, to, account, limit, offset } = {}) {
+export function getLedger(db, { from, to, account, sourceType, limit, offset } = {}) {
   const p = period('l', from, to);
   const pg = page({ limit, offset });
+  const cond = `${account ? ' AND l.account = ?' : ''}${sourceType ? ' AND l.source_type = ?' : ''}`;
   return db
     .prepare(
       `SELECT l.id, l.date, l.account, l.amount, l.source_type, l.source_id, l.memo,
@@ -325,10 +342,10 @@ export function getLedger(db, { from, to, account, limit, offset } = {}) {
        FROM ledger_entries l
        LEFT JOIN products p ON p.id = l.product_id
        LEFT JOIN marketplaces m ON m.id = l.marketplace_id
-       WHERE 1 = 1 ${p.clause} ${account ? 'AND l.account = ?' : ''}
+       WHERE 1 = 1 ${p.clause}${cond}
        ORDER BY l.date, l.id${pg.clause}`,
     )
-    .all(...p.params, ...(account ? [account] : []), ...pg.params);
+    .all(...p.params, ...[account, sourceType].filter((v) => v != null), ...pg.params);
 }
 
 export function getAnomalies(db) {
@@ -366,7 +383,7 @@ export function getPeriodBounds(db) {
 // -------------------------------------------------------- сверка с площадкой
 /**
  * Сравнивает наши начисления с отчётом площадки о выплатах.
- * Статус: ok — расхождение ≤ 1 ₽; warn — ≤ 1 % выручки или 100 ₽; error — больше.
+ * Статус: ok, расхождение ≤ 1 ₽; warn, ≤ 1 % выручки или 100 ₽; error, больше.
  */
 export function getReconciliation(db, { from, to } = {}) {
   const joinFilter = [from ? 'AND l.date >= ?' : '', to ? 'AND l.date <= ?' : '']
