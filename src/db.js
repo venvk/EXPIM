@@ -33,6 +33,24 @@ export const MIGRATIONS = [
       'CREATE INDEX IF NOT EXISTS idx_ledger_source ON ledger_entries(source_type, source_id)',
     ),
   },
+  {
+    version: 3,
+    name: 'отчёты площадок о выплатах (сверка)',
+    up: (db) => db.exec(`
+      CREATE TABLE IF NOT EXISTS payouts (
+        id                INTEGER PRIMARY KEY,
+        marketplace_id    INTEGER NOT NULL REFERENCES marketplaces(id),
+        period_from       TEXT NOT NULL,
+        period_to         TEXT NOT NULL,
+        reported_revenue  REAL NOT NULL DEFAULT 0,
+        reported_expenses REAL NOT NULL DEFAULT 0,
+        external_key      TEXT UNIQUE,
+        received_at       TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_payouts_period
+        ON payouts(marketplace_id, period_from, period_to);
+    `),
+  },
 ];
 
 export function migrate(db, { quiet = false } = {}) {
@@ -238,13 +256,20 @@ function ensureSupplier(db, name) {
  * Полный пересчёт производных данных: возвраты -> партии -> FIFO -> проводки.
  * Идемпотентно: можно вызывать после любой мутации.
  */
-export function rebuild(db) {
+/**
+ * Пересчёт производных данных.
+ * @param {object} [opts]
+ * @param {number[]|null} [opts.products] — если задан, пересчитываются только эти
+ *   товары (FIFO считается по товару независимо, поэтому это корректно и в разы
+ *   быстрее на больших историях). Инварианты проверяются всегда по всей базе.
+ */
+export function rebuild(db, { products = null } = {}) {
   // Весь пересчёт — одна транзакция: при ошибке база остаётся в прежнем
   // согласованном состоянии, а не в полупересчитанном.
   const own = !db.isTransaction;
   if (own) db.exec('BEGIN');
   try {
-    const result = rebuildInner(db);
+    const result = rebuildInner(db, products);
     if (own) db.exec('COMMIT');
     return result;
   } catch (err) {
@@ -253,20 +278,48 @@ export function rebuild(db) {
   }
 }
 
-function rebuildInner(db) {
-  // 0. Сначала убираем прошлую расшифровку FIFO — обязательно ДО удаления
+/** Область пересчёта: null — вся база, массив — только перечисленные товары. */
+function scopeInfo(products) {
+  if (!products) return { scoped: false, empty: false, ids: [], params: [], marks: '' };
+  const ids = [...new Set(products.map(Number).filter((n) => Number.isFinite(n)))];
+  if (!ids.length) return { scoped: true, empty: true, ids: [], params: [], marks: '' };
+  return {
+    scoped: true,
+    empty: false,
+    ids,
+    params: ids,
+    marks: `(${ids.map(() => '?').join(',')})`,
+  };
+}
+
+function rebuildInner(db, products) {
+  const s = scopeInfo(products);
+  if (s.empty) {
+    // Ни одна операция не относится к указанным товарам — пересчитывать нечего.
+    return { anomalies: [], invariants: assertInvariants(db) };
+  }
+  const byProduct = s.scoped ? ` AND product_id IN ${s.marks}` : '';
+  const bySaleProduct = s.scoped ? ` AND s.product_id IN ${s.marks}` : '';
+  const byReturnProduct = s.scoped ? ` AND rt.product_id IN ${s.marks}` : '';
+
+  // 0. Прошлая расшифровка FIFO в области пересчёта — обязательно ДО удаления
   //    партий возвратов, иначе внешний ключ fifo_consumptions.receipt_id
   //    не даст их удалить.
-  db.exec('DELETE FROM fifo_consumptions');
+  db.prepare(
+    `DELETE FROM fifo_consumptions
+     WHERE sale_id IN (SELECT s.id FROM sales s WHERE 1 = 1${bySaleProduct})`,
+  ).run(...s.params);
 
   // 1. Себестоимость возвращаемой единицы: FIFO-стоимость связанной продажи,
   //    посчитанная только по закупочным партиям (без партий возвратов).
   //    Это чистая функция от receipts/sales, поэтому цифра не зависит от того,
-  //    сколько раз уже пересчитывали: первый и десятый пересчёт дают одно и то же.
+  //    сколько раз уже пересчитывали.
   const purchaseReceipts = db
-    .prepare("SELECT id, product_id, date, qty, unit_cost FROM receipts WHERE source <> 'return'")
-    .all();
-  const sales = db.prepare('SELECT id, product_id, date, qty FROM sales').all();
+    .prepare(`SELECT id, product_id, date, qty, unit_cost FROM receipts WHERE source <> 'return'${byProduct}`)
+    .all(...s.params);
+  const sales = db
+    .prepare(`SELECT id, product_id, date, qty FROM sales WHERE 1 = 1${byProduct}`)
+    .all(...s.params);
   const avgBySale = new Map();
   for (const c of computeFifo(purchaseReceipts, sales).consumptions) {
     if (c.receipt_id == null) continue; // строки нехватки в среднюю не входят
@@ -277,12 +330,14 @@ function rebuildInner(db) {
   }
 
   // Возвраты хранятся как партии по средней себестоимости связанной продажи.
-  db.exec("DELETE FROM receipts WHERE source = 'return'");
+  db.prepare(`DELETE FROM receipts WHERE source = 'return'${byProduct}`).run(...s.params);
   const insertReceipt = db.prepare(
     `INSERT INTO receipts(product_id, date, qty, unit_cost, source, external_key, doc_no)
      VALUES (?, ?, ?, ?, 'return', ?, ?)`,
   );
-  for (const ret of db.prepare('SELECT * FROM returns ORDER BY date, id').all()) {
+  for (const ret of db
+    .prepare(`SELECT rt.* FROM returns rt WHERE 1 = 1${byReturnProduct} ORDER BY rt.date, rt.id`)
+    .all(...s.params)) {
     const acc = ret.sale_id != null ? avgBySale.get(ret.sale_id) : null;
     const cost = acc && acc.qty > 0 ? acc.amount / acc.qty : averageStockCost(db, ret.product_id);
     insertReceipt.run(
@@ -295,10 +350,10 @@ function rebuildInner(db) {
     );
   }
 
-  // 2. FIFO по всем партиям.
+  // 2. FIFO по партиям области пересчёта.
   const receipts = db
-    .prepare('SELECT id, product_id, date, qty, unit_cost FROM receipts')
-    .all();
+    .prepare(`SELECT id, product_id, date, qty, unit_cost FROM receipts WHERE 1 = 1${byProduct}`)
+    .all(...s.params);
   const { consumptions, anomalies } = computeFifo(receipts, sales);
 
   const insertConsumption = db.prepare(
@@ -309,12 +364,11 @@ function rebuildInner(db) {
     insertConsumption.run(c.sale_id, c.receipt_id, c.qty, c.unit_cost, c.amount);
   }
 
-  // 3. Финансовый журнал.
-  rebuildLedger(db);
+  // 3. Финансовый журнал в области пересчёта.
+  rebuildLedger(db, { products });
 
-  // 4. Законы модели: остатки неотрицательны, поступило = списано + осталось,
-  //    журнал сходится с операциями. Нарушение бросает исключение, и транзакция
-  //    откатывается целиком — некорректные показатели в базу не попадут.
+  // 4. Законы модели проверяются по всей базе. Нарушение бросает исключение,
+  //    и транзакция откатывается целиком — некорректные показатели не запишутся.
   const invariants = assertInvariants(db);
 
   return { anomalies, invariants };
@@ -335,23 +389,32 @@ function averageStockCost(db, productId) {
  * «−». Тогда прибыль = SUM(amount) — и любую цифру отчёта можно развернуть
  * до конкретных операций (требование «детализация расчётов»).
  */
-export function rebuildLedger(db) {
-  db.exec('DELETE FROM ledger_entries');
+export function rebuildLedger(db, { products = null } = {}) {
+  const s = scopeInfo(products);
+  if (s.empty) return;
+  const byProduct = s.scoped ? ` AND product_id IN ${s.marks}` : '';
+  const bySaleProduct = s.scoped ? ` AND s.product_id IN ${s.marks}` : '';
+  const byReturnProduct = s.scoped ? ` AND rt.product_id IN ${s.marks}` : '';
+
+  db.prepare(`DELETE FROM ledger_entries WHERE 1 = 1${byProduct}`).run(...s.params);
+
   const ins = db.prepare(
     `INSERT INTO ledger_entries(date, account, amount, product_id, marketplace_id, source_type, source_id, memo)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
-  for (const s of db.prepare('SELECT * FROM sales').all()) {
+  for (const sale of db
+    .prepare(`SELECT * FROM sales WHERE 1 = 1${byProduct}`)
+    .all(...s.params)) {
     ins.run(
-      s.date,
+      sale.date,
       'revenue',
-      round(s.qty * s.unit_price),
-      s.product_id,
-      s.marketplace_id,
+      round(sale.qty * sale.unit_price),
+      sale.product_id,
+      sale.marketplace_id,
       'sale',
-      s.id,
-      `Выручка: ${s.qty} × ${s.unit_price} ₽`,
+      sale.id,
+      `Выручка: ${sale.qty} × ${sale.unit_price} ₽`,
     );
   }
 
@@ -359,9 +422,9 @@ export function rebuildLedger(db) {
     .prepare(
       `SELECT f.amount, f.qty, f.unit_cost, s.date, s.product_id, s.marketplace_id, s.id AS sale_id
        FROM fifo_consumptions f JOIN sales s ON s.id = f.sale_id
-       WHERE f.receipt_id IS NOT NULL`,
+       WHERE f.receipt_id IS NOT NULL${bySaleProduct}`,
     )
-    .all();
+    .all(...s.params);
   for (const c of cogs) {
     ins.run(
       c.date,
@@ -378,9 +441,10 @@ export function rebuildLedger(db) {
   const expenses = db
     .prepare(
       `SELECT e.amount, e.kind, s.date, s.product_id, s.marketplace_id, s.id AS sale_id
-       FROM sale_expenses e JOIN sales s ON s.id = e.sale_id`,
+       FROM sale_expenses e JOIN sales s ON s.id = e.sale_id
+       WHERE 1 = 1${bySaleProduct}`,
     )
-    .all();
+    .all(...s.params);
   const KIND_LABEL = {
     commission: 'Комиссия',
     logistics: 'Логистика',
@@ -406,9 +470,10 @@ export function rebuildLedger(db) {
               rc.unit_cost AS lot_cost
        FROM returns rt
        LEFT JOIN receipts rc ON rc.source = 'return' AND rc.external_key = 'return:' || rt.id
+       WHERE 1 = 1${byReturnProduct}
        ORDER BY rt.date, rt.id`,
     )
-    .all();
+    .all(...s.params);
   for (const r of returns) {
     ins.run(
       r.date,

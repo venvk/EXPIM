@@ -83,6 +83,48 @@ export function mockBackdatedFix() {
 
 // --------------------------------------------------------------------- приём
 /**
+ * Отчёт площадки о начислениях за период — для сверки «наше vs площадка».
+ * Ozon в этой имитации удержал на 20 ₽ больше, чем мы посчитали.
+ */
+export function mockPayouts(marketplaceCode, { from, to } = {}) {
+  const data = {
+    OZON: { revenue: 5400, expenses: 1010 },
+    WB: { revenue: 1500, expenses: 300 },
+  }[marketplaceCode];
+  if (!data) return null;
+  return {
+    marketplaceCode,
+    period_from: from ?? '2025-12-01',
+    period_to: to ?? '2025-12-31',
+    reported_revenue: data.revenue,
+    reported_expenses: data.expenses,
+  };
+}
+
+/** Сохранить отчёт площадки (идемпотентно по внешнему ключу). */
+export function ingestPayout(db, report) {
+  const mpId = marketplaceId(db, report.marketplaceCode);
+  const key = `${mpId}:payout:${report.period_from}:${report.period_to}`;
+  db.prepare(
+    `INSERT INTO payouts(marketplace_id, period_from, period_to, reported_revenue,
+                         reported_expenses, external_key)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(external_key) DO UPDATE SET
+       reported_revenue  = excluded.reported_revenue,
+       reported_expenses = excluded.reported_expenses,
+       received_at       = datetime('now')`,
+  ).run(
+    mpId,
+    report.period_from,
+    report.period_to,
+    report.reported_revenue,
+    report.reported_expenses,
+    key,
+  );
+  return key;
+}
+
+/**
  * Принять пачку событий площадки. Идемпотентно.
  * @returns {{ received:number, deduplicated:number, revisions:number, expected:number, complete:boolean }}
  */
@@ -158,7 +200,15 @@ export function ingestEvents(
      ON CONFLICT(marketplace_id, entity) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`,
   ).run(mpId, entity, periodTo ?? null);
 
-  rebuild(db);
+  // Пересчитываем только затронутые товары — это и есть инкрементальность.
+  if (applied.length) {
+    const marks = applied.map(() => '?').join(',');
+    const productIds = db
+      .prepare(`SELECT DISTINCT product_id FROM sales WHERE id IN (${marks})`)
+      .all(...applied.map((a) => a.sale_id))
+      .map((r) => r.product_id);
+    rebuild(db, { products: productIds });
+  }
   pruneRawEvents(db); // старые ревизии не храним бесконечно
 
   return {

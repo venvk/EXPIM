@@ -188,6 +188,17 @@ test('GET /api/invariants подтверждает корректность мо
   assert.deepEqual(failed, [], JSON.stringify(failed));
 });
 
+test('GET /api/reconciliation сравнивает начисления с отчётом площадки', async () => {
+  const { status, body } = await get('/api/reconciliation');
+  assert.equal(status, 200);
+  const ozon = body.rows.find((r) => r.marketplace === 'OZON');
+  assert.ok(ozon, 'есть строка по Ozon');
+  assert.equal(ozon.reported_revenue, 5400, 'отчёт площадки получен при синхронизации');
+  assert.equal(typeof ozon.diff_revenue, 'number');
+  assert.ok(['ok', 'warn', 'error'].includes(ozon.status));
+  assert.equal(typeof body.warnings, 'number');
+});
+
 test('POST /api/reset сбрасывает данные даже при наличии возврата', async () => {
   const db = app.db;
   const sale = db.prepare('SELECT id, product_id, marketplace_id FROM sales ORDER BY date LIMIT 1').get();

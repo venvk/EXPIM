@@ -13,6 +13,7 @@
     "dev": "node --watch src/server.js",
     "test": "node --test tests/",
     "check": "node scripts/invariants.js",
+    "bench": "node scripts/benchmark.js",
     "lint": "node --check public/app.js && node --check src/db.js && node --check src/repo.js && node --check src/server.js && node --check src/invariants.js && node --check src/mocks/marketplaces.js"
   }
 }

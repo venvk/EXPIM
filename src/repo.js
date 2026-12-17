@@ -362,3 +362,78 @@ export function getPeriodBounds(db) {
     .get();
   return { min: row.min, max: row.max };
 }
+
+// -------------------------------------------------------- сверка с площадкой
+/**
+ * Сравнивает наши начисления с отчётом площадки о выплатах.
+ * Статус: ok — расхождение ≤ 1 ₽; warn — ≤ 1 % выручки или 100 ₽; error — больше.
+ */
+export function getReconciliation(db, { from, to } = {}) {
+  const joinFilter = [from ? 'AND l.date >= ?' : '', to ? 'AND l.date <= ?' : '']
+    .filter(Boolean).join(' ');
+  const joinParams = [from, to].filter(Boolean);
+
+  const ours = db
+    .prepare(
+      `SELECT m.id, m.code AS marketplace, m.name,
+              COALESCE(SUM(CASE WHEN l.account = 'revenue' THEN l.amount END), 0) AS revenue,
+              COALESCE(-SUM(CASE WHEN l.account = 'expense' THEN l.amount END), 0) AS expenses
+       FROM marketplaces m
+       LEFT JOIN ledger_entries l ON l.marketplace_id = m.id ${joinFilter}
+       GROUP BY m.id
+       ORDER BY m.name`,
+    )
+    .all(...joinParams);
+
+  const payoutFilter = [to ? 'AND period_from <= ?' : '', from ? 'AND period_to >= ?' : '']
+    .filter(Boolean).join(' ');
+  const payoutParams = [to, from].filter(Boolean);
+
+  const reported = new Map(
+    db
+      .prepare(
+        `SELECT marketplace_id, SUM(reported_revenue) AS revenue, SUM(reported_expenses) AS expenses
+         FROM payouts WHERE 1 = 1 ${payoutFilter}
+         GROUP BY marketplace_id`,
+      )
+      .all(...payoutParams)
+      .map((r) => [r.marketplace_id, r]),
+  );
+
+  const rows = ours.map((m) => {
+    const rep = reported.get(m.id);
+    const ourRevenue = round(m.revenue);
+    const ourExpenses = round(m.expenses);
+    const repRevenue = rep ? round(rep.revenue) : null;
+    const repExpenses = rep ? round(rep.expenses) : null;
+    const diffRevenue = rep ? round(ourRevenue - repRevenue) : null;
+    const diffExpenses = rep ? round(ourExpenses - repExpenses) : null;
+
+    let status = 'no_data';
+    if (rep) {
+      const worst = Math.max(Math.abs(diffRevenue), Math.abs(diffExpenses));
+      const tolerance = Math.max(1, ourRevenue * 0.01, 100);
+      status = worst <= 1 ? 'ok' : worst <= tolerance ? 'warn' : 'error';
+    }
+
+    return {
+      marketplace: m.marketplace,
+      name: m.name,
+      our_revenue: ourRevenue,
+      our_expenses: ourExpenses,
+      reported_revenue: repRevenue,
+      reported_expenses: repExpenses,
+      diff_revenue: diffRevenue,
+      diff_expenses: diffExpenses,
+      status,
+    };
+  });
+
+  return {
+    period: { from: from ?? null, to: to ?? null },
+    rows,
+    ok: rows.every((r) => r.status === 'ok' || r.status === 'no_data'),
+    errors: rows.filter((r) => r.status === 'error').length,
+    warnings: rows.filter((r) => r.status === 'warn').length,
+  };
+}

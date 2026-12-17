@@ -13,9 +13,11 @@ import {
 } from './db.js';
 import {
   getSummary, getPnlBreakdown, getExpenses, getReceipts, getSales,
-  getSaleDetail, getStock, getLedger, getAnomalies, getPeriodBounds,
+  getSaleDetail, getStock, getLedger, getAnomalies, getPeriodBounds, getReconciliation,
 } from './repo.js';
-import { mockFetch, mockBackdatedFix, ingestEvents } from './mocks/marketplaces.js';
+import {
+  mockFetch, mockBackdatedFix, ingestEvents, mockPayouts, ingestPayout,
+} from './mocks/marketplaces.js';
 import { checkInvariants } from './invariants.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -140,6 +142,9 @@ async function handleApi(db, req, res, url) {
   if (method === 'GET' && path === '/api/anomalies') {
     return sendJson(res, 200, getAnomalies(db));
   }
+  if (method === 'GET' && path === '/api/reconciliation') {
+    return sendJson(res, 200, getReconciliation(db, filters));
+  }
   if (method === 'GET' && path === '/api/sql-report') {
     // Демонстрация отчётного SQL-запроса как отдельного артефакта.
     const sql = readFileSync(join(ROOT, 'sql', 'report_sales_pnl.sql'), 'utf8');
@@ -168,7 +173,8 @@ async function handleApi(db, req, res, url) {
       return sendJson(res, 400, { error: 'Количество > 0, цена ≥ 0' });
     }
     const id = addReceipt(db, body);
-    const { anomalies, invariants } = rebuild(db);
+    const productId = db.prepare('SELECT product_id FROM receipts WHERE id = ?').get(id).product_id;
+    const { anomalies, invariants } = rebuild(db, { products: [productId] });
     return sendJson(res, 201, { id, anomalies, invariants, summary: getSummary(db, {}) });
   }
 
@@ -187,7 +193,8 @@ async function handleApi(db, req, res, url) {
     const expError = validateExpenses(body.expenses);
     if (expError) return sendJson(res, 400, { error: expError });
     const id = addSale(db, body);
-    const { anomalies, invariants } = rebuild(db);
+    const productId = db.prepare('SELECT product_id FROM sales WHERE id = ?').get(id).product_id;
+    const { anomalies, invariants } = rebuild(db, { products: [productId] });
     return sendJson(res, 201, { id, anomalies, invariants, summary: getSummary(db, {}) });
   }
 
@@ -209,6 +216,11 @@ async function handleApi(db, req, res, url) {
           expectedCount: events.length,
         }),
       });
+    }
+    // Заодно забираем отчёты площадок о начислениях — для сверки.
+    for (const code of ['OZON', 'WB']) {
+      const report = mockPayouts(code, period);
+      if (report) ingestPayout(db, report);
     }
     // Изменение задним числом: площадка пересчитала цену операции за 05.12.
     if (body.backdatedFix) {
@@ -296,7 +308,7 @@ async function handleApi(db, req, res, url) {
         ? sale.unit_price
         : Number(body.unit_price),
     });
-    const { anomalies, invariants } = rebuild(db);
+    const { anomalies, invariants } = rebuild(db, { products: [sale.product_id] });
     return sendJson(res, 201, { id, anomalies, invariants, summary: getSummary(db, {}) });
   }
 

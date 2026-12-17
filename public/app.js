@@ -49,7 +49,7 @@ const qs = (extra = {}) => {
 // ----------------------------------------------------------------- загрузка
 async function refresh() {
   if (!state.meta) state.meta = await api('/api/meta');
-  const [summary, pnlProduct, pnlMarketplace, expenses, sales, receipts, stock, anomalies, ledger] =
+  const [summary, pnlProduct, pnlMarketplace, expenses, sales, receipts, stock, anomalies, ledger, recon] =
     await Promise.all([
       api(`/api/summary?${qs()}`),
       api(`/api/pnl?${qs({ groupBy: 'product' })}`),
@@ -60,10 +60,11 @@ async function refresh() {
       api('/api/stock'),
       api('/api/anomalies'),
       api(`/api/ledger?${qs()}`),
+      api(`/api/reconciliation?${qs()}`),
     ]);
   state.data = {
     summary, pnl: pnlProduct.rows, pnlMp: pnlMarketplace.rows,
-    expenses, sales, receipts, stock, anomalies, ledger,
+    expenses, sales, receipts, stock, anomalies, ledger, recon,
   };
   render();
 }
@@ -313,6 +314,32 @@ function renderTab() {
         <td>${mpTag(r.marketplace)}</td><td>${esc(KIND[r.kind] ?? r.kind)}</td><td class="num">${money(r.amount)}</td></tr>`).join('')}
       </tbody></table>`
       : empty('Расходов за период нет');
+  }
+
+  if (t === 'reconciliation') {
+    const r = d.recon;
+    const badge = (status) => {
+      if (status === 'ok') return '<span class="tag" style="color:#8ee0b4;border-color:#2c5c45;background:#17301f">совпадает</span>';
+      if (status === 'warn') return '<span class="tag warn">расхождение</span>';
+      if (status === 'error') return '<span class="tag" style="color:#ffb3b3;border-color:#6b2b2b;background:#3a1414">ошибка</span>';
+      return '<span class="tag">нет отчёта</span>';
+    };
+    const num2 = (v) => (v == null ? '—' : money2(v));
+    box.innerHTML = r.rows.length
+      ? `<div class="card-head"><h3>Сверка с площадками</h3><span class="muted small">наши начисления против отчёта площадки</span></div>
+      <table><thead><tr><th>Площадка</th><th class="num">Наша выручка</th><th class="num">Отчёт площадки</th><th class="num">Δ выручка</th>
+        <th class="num">Наши расходы</th><th class="num">Отчёт площадки</th><th class="num">Δ расходы</th><th>Статус</th></tr></thead><tbody>
+      ${r.rows.map((x) => `<tr><td>${mpTag(x.marketplace)}</td>
+        <td class="num">${num2(x.our_revenue)}</td><td class="num">${num2(x.reported_revenue)}</td>
+        <td class="num ${sc(x.diff_revenue)}">${num2(x.diff_revenue)}</td>
+        <td class="num">${num2(x.our_expenses)}</td><td class="num">${num2(x.reported_expenses)}</td>
+        <td class="num ${sc(x.diff_expenses)}">${num2(x.diff_expenses)}</td>
+        <td>${badge(x.status)}</td></tr>`).join('')}
+      </tbody></table>
+      <div class="callout ${r.ok ? 'ok' : 'warn'}" style="margin-top:14px">
+        ${r.ok ? 'Начисления сходятся с отчётами площадок.' : `Расхождения: предупреждений ${r.warnings}, ошибок ${r.errors}. Разницу нужно разобрать до закрытия периода.`}
+      </div>`
+      : empty('Отчётов площадок нет — нажмите «Синхронизировать с площадками»');
   }
 
   if (t === 'anomalies') {
