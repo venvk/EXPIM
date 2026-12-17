@@ -199,27 +199,52 @@ function ensureSupplier(db, name) {
  * Идемпотентно: можно вызывать после любой мутации.
  */
 export function rebuild(db) {
-  // 1. Возвраты превращаются в партии по средней себестоимости связанной продажи.
-  const avgBySale = new Map(
-    db
-      .prepare(
-        `SELECT sale_id, SUM(amount) AS amount, SUM(qty) AS qty
-         FROM fifo_consumptions GROUP BY sale_id`,
-      )
-      .all()
-      .map((r) => [r.sale_id, r.qty > 0 ? r.amount / r.qty : 0]),
-  );
+  // Весь пересчёт — одна транзакция: при ошибке база остаётся в прежнем
+  // согласованном состоянии, а не в полупересчитанном.
+  const own = !db.isTransaction;
+  if (own) db.exec('BEGIN');
+  try {
+    const result = rebuildInner(db);
+    if (own) db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    if (own) db.exec('ROLLBACK');
+    throw err;
+  }
+}
 
+function rebuildInner(db) {
+  // 0. Сначала убираем прошлую расшифровку FIFO — обязательно ДО удаления
+  //    партий возвратов, иначе внешний ключ fifo_consumptions.receipt_id
+  //    не даст их удалить.
+  db.exec('DELETE FROM fifo_consumptions');
+
+  // 1. Себестоимость возвращаемой единицы: FIFO-стоимость связанной продажи,
+  //    посчитанная только по закупочным партиям (без партий возвратов).
+  //    Это чистая функция от receipts/sales, поэтому цифра не зависит от того,
+  //    сколько раз уже пересчитывали: первый и десятый пересчёт дают одно и то же.
+  const purchaseReceipts = db
+    .prepare("SELECT id, product_id, date, qty, unit_cost FROM receipts WHERE source <> 'return'")
+    .all();
+  const sales = db.prepare('SELECT id, product_id, date, qty FROM sales').all();
+  const avgBySale = new Map();
+  for (const c of computeFifo(purchaseReceipts, sales).consumptions) {
+    if (c.receipt_id == null) continue; // строки нехватки в среднюю не входят
+    const acc = avgBySale.get(c.sale_id) ?? { amount: 0, qty: 0 };
+    acc.amount += c.amount;
+    acc.qty += c.qty;
+    avgBySale.set(c.sale_id, acc);
+  }
+
+  // Возвраты хранятся как партии по средней себестоимости связанной продажи.
   db.exec("DELETE FROM receipts WHERE source = 'return'");
   const insertReceipt = db.prepare(
     `INSERT INTO receipts(product_id, date, qty, unit_cost, source, external_key, doc_no)
      VALUES (?, ?, ?, ?, 'return', ?, ?)`,
   );
   for (const ret of db.prepare('SELECT * FROM returns ORDER BY date, id').all()) {
-    const cost =
-      ret.sale_id != null && avgBySale.has(ret.sale_id)
-        ? avgBySale.get(ret.sale_id)
-        : averageStockCost(db, ret.product_id);
+    const acc = ret.sale_id != null ? avgBySale.get(ret.sale_id) : null;
+    const cost = acc && acc.qty > 0 ? acc.amount / acc.qty : averageStockCost(db, ret.product_id);
     insertReceipt.run(
       ret.product_id,
       ret.date,
@@ -231,11 +256,9 @@ export function rebuild(db) {
   }
 
   // 2. FIFO по всем партиям.
-  db.exec('DELETE FROM fifo_consumptions');
   const receipts = db
     .prepare('SELECT id, product_id, date, qty, unit_cost FROM receipts')
     .all();
-  const sales = db.prepare('SELECT id, product_id, date, qty FROM sales').all();
   const { consumptions, anomalies } = computeFifo(receipts, sales);
 
   const insertConsumption = db.prepare(
@@ -332,7 +355,16 @@ export function rebuildLedger(db) {
     );
   }
 
-  for (const r of db.prepare('SELECT * FROM returns ORDER BY date, id').all()) {
+  const returns = db
+    .prepare(
+      `SELECT rt.id, rt.date, rt.qty, rt.unit_price, rt.product_id, rt.marketplace_id,
+              rc.unit_cost AS lot_cost
+       FROM returns rt
+       LEFT JOIN receipts rc ON rc.source = 'return' AND rc.external_key = 'return:' || rt.id
+       ORDER BY rt.date, rt.id`,
+    )
+    .all();
+  for (const r of returns) {
     ins.run(
       r.date,
       'revenue',
@@ -343,6 +375,20 @@ export function rebuildLedger(db) {
       r.id,
       `Возврат: ${r.qty} × ${r.unit_price} ₽`,
     );
+    // Товар снова на складе — списанная ранее себестоимость восстанавливается.
+    // Без этой проводки единица была бы посчитана и в расходах, и в запасе.
+    if (r.lot_cost) {
+      ins.run(
+        r.date,
+        'cogs',
+        round(r.qty * r.lot_cost),
+        r.product_id,
+        r.marketplace_id,
+        'return',
+        r.id,
+        `Возврат себестоимости: ${r.qty} × ${r.lot_cost} ₽`,
+      );
+    }
   }
 }
 

@@ -44,7 +44,10 @@ export function createApp({ seed = true } = {}) {
       }
     } catch (err) {
       console.error(err);
-      sendJson(res, 500, { error: err.message });
+      const status = err.status ?? 500;
+      sendJson(res, status, {
+        error: status === 500 ? 'Внутренняя ошибка сервера' : err.message,
+      });
     }
   });
 
@@ -119,12 +122,14 @@ async function handleApi(db, req, res, url) {
 
   if (method === 'POST' && path === '/api/receipts') {
     const body = await readBody(req);
+    if (!isObject(body)) return sendJson(res, 400, { error: 'Тело запроса должно быть объектом' });
     for (const field of ['product', 'date', 'qty', 'unit_cost']) {
       if (body[field] === undefined || body[field] === '') {
         return sendJson(res, 400, { error: `Поле «${field}» обязательно` });
       }
     }
-    if (Number(body.qty) <= 0 || Number(body.unit_cost) < 0) {
+    if (!isDate(body.date)) return sendJson(res, 400, { error: 'Дата в формате ГГГГ-ММ-ДД' });
+    if (!isAmount(body.qty) || Number(body.qty) <= 0 || !isAmount(body.unit_cost)) {
       return sendJson(res, 400, { error: 'Количество > 0, цена ≥ 0' });
     }
     const id = addReceipt(db, body);
@@ -134,14 +139,18 @@ async function handleApi(db, req, res, url) {
 
   if (method === 'POST' && path === '/api/sales') {
     const body = await readBody(req);
+    if (!isObject(body)) return sendJson(res, 400, { error: 'Тело запроса должно быть объектом' });
     for (const field of ['product', 'marketplace', 'date', 'qty', 'unit_price']) {
       if (body[field] === undefined || body[field] === '') {
         return sendJson(res, 400, { error: `Поле «${field}» обязательно` });
       }
     }
-    if (Number(body.qty) <= 0 || Number(body.unit_price) < 0) {
+    if (!isDate(body.date)) return sendJson(res, 400, { error: 'Дата в формате ГГГГ-ММ-ДД' });
+    if (!isAmount(body.qty) || Number(body.qty) <= 0 || !isAmount(body.unit_price)) {
       return sendJson(res, 400, { error: 'Количество > 0, цена ≥ 0' });
     }
+    const expError = validateExpenses(body.expenses);
+    if (expError) return sendJson(res, 400, { error: expError });
     const id = addSale(db, body);
     const { anomalies } = rebuild(db);
     return sendJson(res, 201, { id, anomalies, summary: getSummary(db, {}) });
@@ -203,7 +212,7 @@ async function handleApi(db, req, res, url) {
 
   if (method === 'POST' && path === '/api/reset') {
     db.exec('DELETE FROM fifo_consumptions; DELETE FROM ledger_entries; DELETE FROM sale_expenses;');
-    db.exec('DELETE FROM sales; DELETE FROM returns; DELETE FROM receipts;');
+    db.exec('DELETE FROM returns; DELETE FROM sales; DELETE FROM receipts;');
     db.exec('DELETE FROM raw_events; DELETE FROM sync_runs; DELETE FROM sync_state;');
     const data = JSON.parse(readFileSync(join(ROOT, 'data', 'seed.json'), 'utf8'));
     seedDb(db, data);
@@ -214,31 +223,87 @@ async function handleApi(db, req, res, url) {
 }
 
 // -------------------------------------------------------------- утилиты
+// Базовые защитные заголовки для всех ответов прототипа.
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'same-origin',
+  'content-security-policy':
+    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+    + "script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+};
+
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload, null, 0);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
+    ...SECURITY_HEADERS,
   });
   res.end(body);
+}
+
+// ---------------------------------------------------------- валидация входа
+const MAX_AMOUNT = 1e9;
+const EXPENSE_KINDS = new Set(['commission', 'logistics', 'ads', 'other']);
+
+const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
+const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+// Number.isFinite отсекает NaN и Infinity, которые иначе дошли бы до базы.
+const isAmount = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 && n <= MAX_AMOUNT;
+};
+
+function validateExpenses(expenses) {
+  if (expenses == null || expenses === '') return null;
+  if (typeof expenses === 'number') return isAmount(expenses) ? null : 'Расходы должны быть ≥ 0';
+  if (!isObject(expenses)) return 'Расходы: ожидается объект по видам';
+  for (const [kind, value] of Object.entries(expenses)) {
+    if (!EXPENSE_KINDS.has(kind)) return `Неизвестный вид расхода: ${kind}`;
+    if (value === '' || value == null) continue;
+    if (!isAmount(value)) return `Расход «${kind}» должен быть ≥ 0`;
+  }
+  return null;
 }
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
-    req.on('data', (chunk) => {
+    let settled = false;
+    const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      fn(arg);
+    };
+    const fail = (message) => {
+      const err = new Error(message);
+      err.status = 400; // ошибка клиента, а не сервера
+      finish(reject, err);
+    };
+    const onData = (chunk) => {
       raw += chunk;
-      if (raw.length > 1e6) reject(new Error('Тело запроса слишком большое'));
-    });
-    req.on('end', () => {
-      if (!raw) return resolve({});
-      try {
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new Error('Некорректный JSON'));
+      if (raw.length > 1e6) {
+        raw = '';
+        req.resume(); // дочитываем и выбрасываем остаток, не накапливая память
+        fail('Тело запроса слишком большое');
       }
-    });
-    req.on('error', reject);
+    };
+    const onEnd = () => {
+      if (!raw) return finish(resolve, {});
+      try {
+        finish(resolve, JSON.parse(raw));
+      } catch {
+        fail('Некорректный JSON');
+      }
+    };
+    const onError = (e) => finish(reject, e);
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
   });
 }
 
@@ -258,6 +323,7 @@ function serveStatic(res, pathname) {
     const content = readFileSync(file);
     res.writeHead(200, {
       'content-type': MIME[extname(file)] ?? 'application/octet-stream',
+      ...SECURITY_HEADERS,
     });
     res.end(content);
   } catch {

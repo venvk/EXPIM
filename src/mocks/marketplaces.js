@@ -99,10 +99,6 @@ export function ingestEvents(
   const known = new Map(
     selectMax.all(mpId, entity).map((r) => [r.external_id, r]),
   );
-  const hasHash = db.prepare(
-    `SELECT 1 AS x FROM raw_events
-     WHERE marketplace_id = ? AND entity = ? AND external_id = ? AND payload_hash = ?`,
-  );
   const insertEvent = db.prepare(
     `INSERT INTO raw_events(marketplace_id, entity, external_id, revision, payload, payload_hash, occurred_at, processed_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
@@ -125,11 +121,14 @@ export function ingestEvents(
 
   for (const ev of events) {
     const payloadHash = hash(ev.payload);
-    if (hasHash.get(mpId, entity, ev.external_id, payloadHash)) {
+    const prev = known.get(ev.external_id);
+    // Сравниваем только с ПОСЛЕДНЕЙ ревизией: если площадка вернула прежнее
+    // значение, это тоже правка, и она должна доехать до отчётов.
+    if (prev && prev.payload_hash === payloadHash) {
       deduplicated += 1; // та же операция, тот же payload — пропускаем
+      touchProcessed.run(mpId, entity, ev.external_id, prev.revision);
       continue;
     }
-    const prev = known.get(ev.external_id);
     const revision = prev ? prev.revision + 1 : (ev.revision_hint ?? 1);
     if (prev) revisions += 1; // это правка задним числом
     insertEvent.run(

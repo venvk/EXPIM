@@ -109,3 +109,59 @@ test('недоступный маршрут даёт 404 в JSON', async () => {
   assert.equal(status, 404);
   assert.ok(body.error);
 });
+
+test('POST отклоняет NaN, Infinity, «1e999» и отрицательные суммы (400, не 500)', async () => {
+  for (const bad of [NaN, Infinity, '1e999', 'abc', -5]) {
+    const { status, body } = await post('/api/sales', {
+      product: 'A', marketplace: 'OZON', date: '2025-12-12', qty: bad, unit_price: 100,
+    });
+    assert.equal(status, 400, `qty=${String(bad)}`);
+    assert.match(body.error, /Количество/);
+  }
+  const receipt = await post('/api/receipts', {
+    product: 'A', date: '2025-12-12', qty: 1, unit_cost: -1,
+  });
+  assert.equal(receipt.status, 400);
+});
+
+test('POST проверяет формат даты и виды расходов', async () => {
+  const badDate = await post('/api/sales', {
+    product: 'A', marketplace: 'OZON', date: '12.2025', qty: 1, unit_price: 100,
+  });
+  assert.equal(badDate.status, 400);
+  assert.match(badDate.body.error, /Дата/);
+
+  const base_ = { product: 'A', marketplace: 'OZON', date: '2025-12-12', qty: 1, unit_price: 100 };
+  const negExpense = await post('/api/sales', { ...base_, expenses: { commission: -300 } });
+  assert.equal(negExpense.status, 400);
+
+  const unknownKind = await post('/api/sales', { ...base_, expenses: { bribes: 10 } });
+  assert.equal(unknownKind.status, 400);
+
+  const okSale = await post('/api/sales', { ...base_, qty: 0 });
+  assert.equal(okSale.status, 400);
+});
+
+test('ответы содержат базовые защитные заголовки', async () => {
+  const res = await fetch(base + '/api/summary');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(res.headers.get('x-frame-options'), 'DENY');
+  assert.ok(res.headers.get('content-security-policy'), 'есть CSP');
+});
+
+test('POST /api/reset сбрасывает данные даже при наличии возврата', async () => {
+  const db = app.db;
+  const sale = db.prepare('SELECT id, product_id, marketplace_id FROM sales ORDER BY date LIMIT 1').get();
+  db.prepare(
+    `INSERT INTO returns(sale_id, product_id, marketplace_id, date, qty, unit_price, external_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(sale.id, sale.product_id, sale.marketplace_id, '2025-12-20', 1, 1500, 'test-return-1');
+  const { rebuild } = await import('../src/db.js');
+  rebuild(db);
+
+  const { status, body } = await post('/api/reset', {});
+  assert.equal(status, 200, 'сброс не падает на внешнем ключе returns → sales');
+  assert.equal(body.summary.revenue, 6900);
+  assert.equal(body.summary.profit, 1610);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM returns').get().n, 0);
+});

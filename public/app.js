@@ -6,6 +6,9 @@
 // ============================================================================
 
 const $ = (sel, root = document) => root.querySelector(sel);
+// Уважаем системную настройку «уменьшить движение».
+const reduceMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+const scrollTo = (sel) => $(sel)?.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'center' });
 const state = { from: '', to: '', preset: 'all', tab: 'sales', meta: null, data: {}, sync: null };
 
 // ------------------------------------------------------------------ формат
@@ -16,7 +19,7 @@ const money2 = (n) => `${n < 0 ? '−' : ''}${nf2.format(Math.abs(n))} ₽`;
 const num = (n) => nf2.format(n);
 const pct = (n) => (n == null ? '—' : `${nf2.format(n)} %`);
 const dmy = (iso) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : '—');
-const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sc = (n) => (n < 0 ? 'neg' : n > 0 ? 'pos' : '');
 const mpTag = (code) => `<span class="tag ${code === 'OZON' ? 'ozon' : code === 'WB' ? 'wb' : ''}">${esc(code)}</span>`;
 const empty = (t) => `<div class="empty">${esc(t)}</div>`;
@@ -102,16 +105,16 @@ function renderKpis(s, salesCount) {
       sub: `${num(s.stock_qty)} шт на складе`, tab: 'stock' },
   ];
   $('#kpis').innerHTML = cards
-    .map((c) => `<div class="kpi clickable ${c.cls}" data-kpi="${c.key}" title="Нажмите, чтобы увидеть детализацию">
-        <div class="lbl">${esc(c.label)} <span class="hint">↗</span></div>
-        <div class="val">${esc(c.value)}</div>
-        <div class="sub">${esc(c.sub)}</div>
-      </div>`)
+    .map((c) => `<button type="button" class="kpi clickable ${c.cls}" data-kpi="${c.key}" aria-label="${esc(c.label)}: ${esc(c.value)}. ${esc(c.sub)}. Открыть детализацию">
+        <span class="lbl">${esc(c.label)} <span class="hint" aria-hidden="true">↗</span></span>
+        <span class="val">${esc(c.value)}</span>
+        <span class="sub">${esc(c.sub)}</span>
+      </button>`)
     .join('');
 
   for (const c of cards) {
     $(`[data-kpi="${c.key}"]`).onclick = () => {
-      if (c.tab) { state.tab = c.tab; syncTabs(); renderTab(); $('#tab-content').scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+      if (c.tab) { state.tab = c.tab; syncTabs(); renderTab(); scrollTo('#tab-content'); }
       else if (c.drill.account) openDrill(c.drill.title, c.drill.account);
       else if (c.drill.expenses) openExpenses();
       else openPnl(c.drill.title);
@@ -220,7 +223,11 @@ function renderHealth(anomalies) {
 
 // --------------------------------------------------------------------- табы
 function syncTabs() {
-  for (const t of document.querySelectorAll('#tabs .tab')) t.classList.toggle('active', t.dataset.tab === state.tab);
+  for (const t of document.querySelectorAll('#tabs .tab')) {
+    const active = t.dataset.tab === state.tab;
+    t.classList.toggle('active', active);
+    t.setAttribute('aria-selected', String(active));
+  }
 }
 
 function renderTab() {
@@ -233,7 +240,7 @@ function renderTab() {
       ? `<header><h3>Продажи за период</h3><span class="muted small">нажмите строку — расчёт FIFO и проводки</span></header>
       <table><thead><tr><th>Дата</th><th>Площадка</th><th>Товар</th><th class="num">Кол-во</th><th class="num">Цена</th>
         <th class="num">Выручка</th><th class="num">Себест.</th><th class="num">Расходы</th><th class="num">Прибыль</th><th class="num">Маржа</th></tr></thead><tbody>
-      ${d.sales.map((s) => `<tr class="clickable" data-sale="${s.id}"><td>${dmy(s.date)}</td><td>${mpTag(s.marketplace)}</td>
+      ${d.sales.map((s) => `<tr class="clickable" data-sale="${s.id}" tabindex="0" role="button"><td>${dmy(s.date)}</td><td>${mpTag(s.marketplace)}</td>
         <td>${esc(s.product)}</td><td class="num">${num(s.qty)}</td><td class="num">${money(s.unit_price)}</td>
         <td class="num">${money(s.revenue)}</td><td class="num">${money(s.cogs)}</td><td class="num">${money(s.expenses)}</td>
         <td class="num ${sc(s.net_profit)}"><b>${money(s.net_profit)}</b></td>
@@ -294,7 +301,7 @@ function renderTab() {
         <div class="track"><div class="fill" style="width:${(k.amount / Math.max(e.total, 1)) * 100}%;background:linear-gradient(90deg,#f5a524,#ffb45c)"></div></div>
         <div class="amount">${money(k.amount)}</div></div>`).join('')}
       <table style="margin-top:10px"><thead><tr><th>Дата</th><th>Товар</th><th>Площадка</th><th>Вид</th><th class="num">Сумма</th></tr></thead><tbody>
-      ${e.rows.map((r) => `<tr class="clickable" data-sale="${r.sale_id}"><td>${dmy(r.date)}</td><td>${esc(r.product)}</td>
+      ${e.rows.map((r) => `<tr class="clickable" data-sale="${r.sale_id}" tabindex="0" role="button"><td>${dmy(r.date)}</td><td>${esc(r.product)}</td>
         <td>${mpTag(r.marketplace)}</td><td>${esc(KIND[r.kind] ?? r.kind)}</td><td class="num">${money(r.amount)}</td></tr>`).join('')}
       </tbody></table>`
       : empty('Расходов за период нет');
@@ -304,7 +311,7 @@ function renderTab() {
     box.innerHTML = d.anomalies.length
       ? `<header><h3>Проверки FIFO</h3><span class="muted small">продажи, не обеспеченные остатком</span></header>
       <table><thead><tr><th>Продажа</th><th>Товар</th><th>Тип</th><th class="num">Кол-во</th><th>Партия</th><th class="num">Себест.</th></tr></thead><tbody>
-      ${d.anomalies.map((a) => `<tr class="clickable" data-sale="${a.sale_id}"><td>${dmy(a.sale_date)} · #${a.sale_id}</td><td>${esc(a.product)}</td>
+      ${d.anomalies.map((a) => `<tr class="clickable" data-sale="${a.sale_id}" tabindex="0" role="button"><td>${dmy(a.sale_date)} · #${a.sale_id}</td><td>${esc(a.product)}</td>
         <td><span class="tag warn">${a.type === 'shortage' ? 'не хватило остатка' : 'продажа раньше поступления'}</span></td>
         <td class="num">${num(a.qty)}</td><td>${a.receipt_id ? `#${a.receipt_id} · ${dmy(a.receipt_date)}` : '—'}</td>
         <td class="num">${money(a.unit_cost)}</td></tr>`).join('')}
@@ -312,25 +319,50 @@ function renderTab() {
       : `<header><h3>Проверки FIFO</h3></header><div class="callout ok">Расхождений нет: для каждой продажи в момент отгрузки хватало остатка.</div>`;
   }
 
-  for (const row of box.querySelectorAll('[data-sale]')) row.onclick = () => openSale(row.dataset.sale);
+  for (const row of box.querySelectorAll('[data-sale]')) {
+    row.onclick = () => openSale(row.dataset.sale);
+    row.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSale(row.dataset.sale); }
+    };
+  }
 }
 
 // ------------------------------------------------------------------ модалки
 const overlay = $('#overlay');
 const modalEl = $('#modal');
+let lastFocus = null;
 function openModal(html) {
+  lastFocus = document.activeElement;
   modalEl.innerHTML = html;
+  modalEl.querySelector('h3')?.setAttribute('id', 'modal-title');
   overlay.hidden = false;
   overlay.onclick = (e) => { if (e.target === overlay) closeModal(); };
-  modalEl.querySelector('.close')?.addEventListener('click', closeModal);
-  document.addEventListener('keydown', onEsc);
+  modalEl.querySelectorAll('.close').forEach((b) => b.addEventListener('click', closeModal));
+  document.addEventListener('keydown', onModalKey);
+  // Фокус уходит внутрь диалога; при закрытии возвращается на кнопку-источник.
+  const first = modalEl.querySelector('input, select, textarea, button:not(.close), .close');
+  first?.focus();
 }
 function closeModal() {
   overlay.hidden = true;
   modalEl.innerHTML = '';
-  document.removeEventListener('keydown', onEsc);
+  document.removeEventListener('keydown', onModalKey);
+  if (lastFocus?.isConnected) lastFocus.focus();
+  lastFocus = null;
 }
-function onEsc(e) { if (e.key === 'Escape') closeModal(); }
+// Escape закрывает, Tab не выпускает фокус из диалога.
+function onModalKey(e) {
+  if (e.key === 'Escape') return closeModal();
+  if (e.key !== 'Tab') return;
+  const items = modalEl.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  );
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
 
 function toast(text, ms = 3400) {
   const el = $('#toast');
@@ -347,7 +379,7 @@ async function openDrill(title, account) {
   openModal(`
     <header><div><h3>${esc(title)}</h3>
       <div class="muted small">${rows.length} операций · итог <b style="color:#dfe4f0">${money2(total)}</b></div></div>
-      <button class="close">×</button></header>
+      <button class="close" type="button" aria-label="Закрыть">×</button></header>
     ${rows.length
       ? `<table><thead><tr><th>Дата</th><th>Товар</th><th>Площадка</th><th>Основание</th><th class="num">Сумма</th></tr></thead><tbody>
         ${rows.map((e) => `<tr><td>${dmy(e.date)}</td><td>${esc(e.product ?? '—')}</td>
@@ -362,7 +394,7 @@ async function openDrill(title, account) {
 function openPnl(title) {
   const s = state.data.summary;
   openModal(`
-    <header><div><h3>${esc(title)}</h3><div class="muted small">как формируется цифра</div></div><button class="close">×</button></header>
+    <header><div><h3>${esc(title)}</h3><div class="muted small">как формируется цифра</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
     <table><tbody>
       <tr><td>Выручка от продаж</td><td class="num pos">${money2(s.revenue)}</td></tr>
       <tr><td>Себестоимость по FIFO</td><td class="num neg">− ${money2(s.cogs)}</td></tr>
@@ -381,7 +413,7 @@ function openPnl(title) {
     state.tab = 'ledger';
     syncTabs();
     renderTab();
-    $('#tab-content').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    scrollTo('#tab-content');
   };
 }
 
@@ -391,7 +423,7 @@ async function openSale(id) {
   openModal(`
     <header><div><h3>Продажа #${d.id} · ${esc(d.product)}</h3>
       <div class="muted small">${dmy(d.date)} · ${mpTag(d.marketplace)} · ${num(d.qty)} шт × ${money(d.unit_price)}</div></div>
-      <button class="close">×</button></header>
+      <button class="close" type="button" aria-label="Закрыть">×</button></header>
 
     <table><tbody>
       <tr><td>Выручка</td><td class="num pos">${money2(d.revenue)}</td></tr>
@@ -426,7 +458,7 @@ async function openSale(id) {
 function openExpenses() {
   const e = state.data.expenses;
   openModal(`
-    <header><div><h3>Расходы площадок</h3><div class="muted small">всего ${money2(e.total)}</div></div><button class="close">×</button></header>
+    <header><div><h3>Расходы площадок</h3><div class="muted small">всего ${money2(e.total)}</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
     <table><thead><tr><th>Вид расхода</th><th class="num">Сумма</th><th class="num">Доля</th></tr></thead><tbody>
     ${e.by_kind.map((k) => `<tr><td>${esc(KIND[k.kind] ?? k.kind)}</td><td class="num">${money2(k.amount)}</td>
       <td class="num muted">${num((k.amount / Math.max(e.total, 1)) * 100)} %</td></tr>`).join('')}
@@ -443,7 +475,7 @@ const options = (rows, valueKey, labelKey) =>
 
 function openReceiptForm() {
   openModal(`
-    <header><div><h3>Новое поступление</h3><div class="muted small">партия товара по цене закупки</div></div><button class="close">×</button></header>
+    <header><div><h3>Новое поступление</h3><div class="muted small">партия товара по цене закупки</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
     <form class="form" id="f-receipt">
       <label>Товар<select name="product" required>${options(state.meta.products, 'id', 'name')}</select></label>
       <label>Дата<input type="date" name="date" value="${today()}" required></label>
@@ -468,7 +500,7 @@ function openReceiptForm() {
 
 function openSaleForm() {
   openModal(`
-    <header><div><h3>Новая продажа</h3><div class="muted small">себестоимость спишется по FIFO автоматически</div></div><button class="close">×</button></header>
+    <header><div><h3>Новая продажа</h3><div class="muted small">себестоимость спишется по FIFO автоматически</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
     <form class="form" id="f-sale">
       <label>Товар<select name="product" required>${options(state.meta.products, 'id', 'name')}</select></label>
       <label>Площадка<select name="marketplace" required>${options(state.meta.marketplaces, 'code', 'name')}</select></label>
@@ -514,7 +546,7 @@ async function doSync({ backdatedFix } = {}) {
 function openSyncReport(res, { backdatedFix }) {
   openModal(`
     <header><div><h3>Синхронизация с маркетплейсами</h3>
-      <div class="muted small">имитация выгрузки продаж из Ozon и Wildberries</div></div><button class="close">×</button></header>
+      <div class="muted small">имитация выгрузки продаж из Ozon и Wildberries</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
     <table><thead><tr><th>Площадка</th><th class="num">Получено</th><th class="num">Дублей отсечено</th><th class="num">Новых ревизий</th><th>Полнота</th></tr></thead><tbody>
       ${res.results.map((r) => `<tr><td>${mpTag(r.marketplace)}</td><td class="num">${r.received}</td>
         <td class="num">${r.deduplicated}</td><td class="num">${r.revisions}</td>
@@ -559,7 +591,11 @@ function applyPreset(preset) {
   if (preset === 'week') { state.from = '2025-12-05'; state.to = b.max ?? ''; }
   $('#from').value = state.from;
   $('#to').value = state.to;
-  for (const c of document.querySelectorAll('.chip')) c.classList.toggle('active', c.dataset.preset === preset);
+  for (const c of document.querySelectorAll('.chip')) {
+    const active = c.dataset.preset === preset;
+    c.classList.toggle('active', active);
+    c.setAttribute('aria-pressed', String(active));
+  }
 }
 
 // ------------------------------------------------------------------- старт
@@ -592,7 +628,7 @@ async function init() {
     state.from = $('#from').value;
     state.to = $('#to').value;
     state.preset = 'custom';
-    for (const c of document.querySelectorAll('.chip')) c.classList.remove('active');
+    for (const c of document.querySelectorAll('.chip')) { c.classList.remove('active'); c.setAttribute('aria-pressed', 'false'); }
     await refresh();
   };
   $('#from').onchange = onRange;

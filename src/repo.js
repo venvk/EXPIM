@@ -66,33 +66,43 @@ export function getSummary(db, { from, to } = {}) {
 }
 
 // --------------------------------------------------- разрез товар/площадка
+// Считается из журнала проводок — из того же источника, что и KPI-сводка,
+// поэтому итог по разрезу всегда сходится со сводкой (в т.ч. с возвратами).
 export function getPnlBreakdown(db, { from, to, groupBy = 'product' } = {}) {
-  const p = period('sp', from, to);
+  const p = period('l', from, to);
   const keys = {
-    product: { select: 'p.sku AS sku, p.name AS label', group: 'p.id', join: '' },
-    marketplace: { select: 'm.code AS sku, m.name AS label', group: 'm.id', join: '' },
+    product: {
+      sku: "COALESCE(p.sku, '(без товара)')",
+      label: "COALESCE(p.name, '(без товара)')",
+      group: 'p.id',
+    },
+    marketplace: {
+      sku: "COALESCE(m.code, '(без площадки)')",
+      label: "COALESCE(m.name, '(без площадки)')",
+      group: 'm.id',
+    },
     'product-marketplace': {
-      select: "p.sku || ' · ' || m.code AS sku, p.name || ' · ' || m.name AS label",
+      sku: "COALESCE(p.sku, '—') || ' · ' || COALESCE(m.code, '—')",
+      label: "COALESCE(p.name, '—') || ' · ' || COALESCE(m.name, '—')",
       group: 'p.id, m.id',
-      join: '',
     },
   }[groupBy];
   if (!keys) throw new Error(`Неизвестная разбивка: ${groupBy}`);
 
   return db
     .prepare(
-      `SELECT ${keys.select},
-              SUM(sp.qty)          AS qty,
-              ROUND(SUM(sp.revenue), 2)      AS revenue,
-              ROUND(SUM(sp.cogs), 2)         AS cogs,
-              ROUND(SUM(sp.revenue - sp.cogs), 2) AS gross_profit,
-              ROUND(SUM(sp.expenses), 2)     AS expenses,
-              ROUND(SUM(sp.net_profit), 2)   AS profit,
-              ROUND(100.0 * SUM(sp.net_profit) / NULLIF(SUM(sp.revenue), 0), 2) AS margin_pct
-       FROM v_sales_pnl sp
-       JOIN products p     ON p.id = sp.product_id
-       JOIN marketplaces m ON m.id = sp.marketplace_id
-       WHERE 1 = 1 ${p.clause}
+      `SELECT ${keys.sku} AS sku,
+              ${keys.label} AS label,
+              COALESCE(ROUND(SUM(CASE WHEN l.account = 'revenue' THEN l.amount END), 2), 0)  AS revenue,
+              COALESCE(ROUND(-SUM(CASE WHEN l.account = 'cogs' THEN l.amount END), 2), 0)    AS cogs,
+              COALESCE(ROUND(SUM(CASE WHEN l.account IN ('revenue','cogs') THEN l.amount END), 2), 0) AS gross_profit,
+              COALESCE(ROUND(-SUM(CASE WHEN l.account = 'expense' THEN l.amount END), 2), 0) AS expenses,
+              ROUND(SUM(l.amount), 2) AS profit,
+              ROUND(100.0 * SUM(l.amount) / NULLIF(SUM(CASE WHEN l.account = 'revenue' THEN l.amount END), 0), 2) AS margin_pct
+       FROM ledger_entries l
+       LEFT JOIN products p     ON p.id = l.product_id
+       LEFT JOIN marketplaces m ON m.id = l.marketplace_id
+       WHERE l.account IN ('revenue', 'cogs', 'expense') ${p.clause}
        GROUP BY ${keys.group}
        ORDER BY profit DESC`,
     )
@@ -301,6 +311,7 @@ export function getPeriodBounds(db) {
       `SELECT MIN(d) AS min, MAX(d) AS max FROM (
          SELECT MIN(date) AS d FROM receipts UNION ALL SELECT MAX(date) FROM receipts
          UNION ALL SELECT MIN(date) FROM sales UNION ALL SELECT MAX(date) FROM sales
+         UNION ALL SELECT MIN(date) FROM returns UNION ALL SELECT MAX(date) FROM returns
        )`,
     )
     .get();
