@@ -153,9 +153,9 @@ function renderStructure(s) {
       ${parts.map((p) => `<div style="width:${(p.value / total) * 100}%;background:${p.color}" title="${p.name}: ${money(p.value)}"></div>`).join('')}
     </div>
     <div class="legend">
-      ${parts.map((p) => `<span><i style="background:${p.color}"></i>${p.name} — <b style="color:#dfe4f0">${money(p.value)}</b> (${num((p.value / total) * 100)} %)</span>`).join('')}
+      ${parts.map((p) => `<span><i style="background:${p.color}"></i>${p.name}: <b style="color:#dfe4f0">${money(p.value)}</b> (${num((p.value / total) * 100)} %)</span>`).join('')}
     </div>
-    ${s.profit < 0 ? '<div class="callout warn" style="margin-top:12px">За период прибыль отрицательная — проверьте цены и расходы.</div>' : ''}`;
+    ${s.profit < 0 ? '<div class="callout warn" style="margin-top:12px">За период прибыль отрицательная: проверьте цены и расходы.</div>' : ''}`;
 }
 
 function renderProductChart() {
@@ -226,7 +226,7 @@ function renderHealth(anomalies) {
       ? `<div class="callout warn"><b>Проверки FIFO: ${anomalies.length} расхождени${anomalies.length === 1 ? 'е' : 'я'}.</b><br>
          Продажа списана из партии, поступившей позже, либо не хватило остатка.
          <a href="#" data-goto="anomalies">Открыть список</a>.</div>`
-      : '<div class="callout ok">Проверки FIFO: расхождений нет — каждая продажа обеспечена остатком.</div>'}
+      : '<div class="callout ok">Проверки FIFO: расхождений нет, каждая продажа обеспечена остатком.</div>'}
     <div class="small muted" style="margin-top:12px">
       Себестоимость пересчитывается методом FIFO из партий поступлений, а не хранится в продаже.
       Данные площадок принимаются идемпотентно: повторная выгрузка не задваивает выручку.
@@ -256,7 +256,7 @@ function renderTab() {
 
   if (t === 'sales') {
     box.innerHTML = d.sales.length
-      ? `<header><h3>Продажи за период</h3><span class="muted small">нажмите строку — расчёт FIFO и проводки</span></header>
+      ? `<header><h3>Продажи за период</h3><span class="muted small">нажмите строку, чтобы увидеть расчёт FIFO и проводки</span></header>
       <table><thead><tr><th>Дата</th><th>Площадка</th><th>Товар</th><th class="num">Кол-во</th><th class="num">Цена</th>
         <th class="num">Выручка</th><th class="num">Себест.</th><th class="num">Расходы</th><th class="num">Прибыль</th><th class="num">Маржа</th></tr></thead><tbody>
       ${d.sales.map((s) => `<tr class="clickable" data-sale="${s.id}" tabindex="0" role="button"><td>${dmy(s.date)}</td><td>${mpTag(s.marketplace)}</td>
@@ -275,7 +275,7 @@ function renderTab() {
 
   if (t === 'receipts') {
     box.innerHTML = d.receipts.length
-      ? `<header><h3>Поступления (партии)</h3><span class="muted small">каждая строка — партия для FIFO</span></header>
+      ? `<header><h3>Поступления (партии)</h3><span class="muted small">каждая строка это партия для FIFO</span></header>
       <table><thead><tr><th>Дата</th><th>Товар</th><th class="num">Кол-во</th><th class="num">Цена закупки</th><th class="num">Сумма</th><th>Источник</th></tr></thead><tbody>
       ${d.receipts.map((r) => `<tr><td>${dmy(r.date)}</td><td>${esc(r.product)}</td><td class="num">${num(r.qty)}</td>
         <td class="num">${money(r.unit_cost)}</td><td class="num">${money(r.amount)}</td>
@@ -349,7 +349,7 @@ function renderTab() {
       <div class="callout ${r.ok ? 'ok' : 'warn'}" style="margin-top:14px">
         ${r.ok ? 'Начисления сходятся с отчётами площадок.' : `Расхождения: предупреждений ${r.warnings}, ошибок ${r.errors}. Разницу нужно разобрать до закрытия периода.`}
       </div>`
-      : empty('Отчётов площадок нет — нажмите «Синхронизировать с площадками»');
+      : empty('Отчётов площадок нет. Нажмите «Синхронизировать с площадками»');
   }
 
   if (t === 'anomalies') {
@@ -454,7 +454,7 @@ function openPnl(title) {
       <tr><td><b>Чистая прибыль</b></td><td class="num ${sc(s.profit)}"><b>${money2(s.profit)}</b></td></tr>
       <tr><td class="muted">Маржинальность</td><td class="num">${pct(s.margin_pct)}</td></tr>
     </tbody></table>
-    <div class="callout" style="margin-top:14px">Тот же итог видно в журнале операций — сумма всех проводок за период.</div>
+    <div class="callout" style="margin-top:14px">Тот же итог видно в журнале операций: сумма всех проводок за период.</div>
     <div class="actions" style="display:flex;gap:8px;margin-top:16px">
       <button class="btn" id="go-ledger">Открыть журнал операций</button>
     </div>`);
@@ -550,7 +550,7 @@ function openReceiptForm() {
 
 function openReturnForm() {
   const sales = state.data.sales ?? [];
-  if (!sales.length) return void toast('Нет продаж за период — возврат оформить не по чему');
+  if (!sales.length) return void toast('Нет продаж за период, возврат оформить не по чему');
 
   const lastDate = state.meta?.bounds?.max ?? today();
   openModal(`

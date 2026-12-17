@@ -34,7 +34,8 @@ test('пересчёт не падает и идемпотентен, когда
   addReturn(db, {
     sale_id: saleId, product: 'A', marketplace: 'OZON', date: '2025-01-03', qty: 1, unit_price: 500,
   });
-  // Раньше второй пересчёт падал на внешнем ключе и «залипал» до сброса базы.
+  // Пересчёт обязан переживать возврат, партию которого FIFO уже израсходовал:
+  // иначе база залипает и любой следующий пересчёт падает.
   assert.doesNotThrow(() => { rebuild(db); rebuild(db); rebuild(db); });
   const a = getSummary(db);
   rebuild(db);
