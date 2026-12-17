@@ -113,7 +113,7 @@ function renderKpis(s, salesCount) {
           drill: { title: 'Налог: начисления за период', sourceType: 'tax' } }]
       : []),
     { key: 'profit', cls: s.profit >= 0 ? 'good' : 'bad', label: 'Чистая прибыль', value: money(s.profit),
-      sub: `маржа ${pct(s.margin_pct)}${cmp(s.profit, s.prev?.profit)}`, drill: { title: 'Чистая прибыль: полная расшифровка', pnl: true } },
+      sub: `маржа ${pct(s.margin_pct)}${cmp(s.profit, s.prev?.profit)}`, drill: { title: 'Чистая прибыль: из чего сложилась', pnl: true } },
     { key: 'stock', cls: '', label: 'Деньги в остатках', value: money(s.stock_value),
       sub: `${num(s.stock_qty)} шт на складе`, tab: 'stock' },
   ];
@@ -208,7 +208,7 @@ function renderStock() {
   $('#stock-sub').textContent = `${num(stock.totals.qty)} шт`;
   $('#stock-summary').innerHTML = `
     <div style="font-size:26px;font-weight:650">${money(stock.totals.value)}</div>
-    <div class="small muted" style="margin-bottom:14px">заморожено в товаре по себестоимости</div>
+    <div class="small muted" style="margin-bottom:14px">вложено в товар по себестоимости</div>
     ${stock.by_product.length
       ? stock.by_product
           .map((r) => `<div class="barrow" title="Средняя себестоимость ${money(r.avg_cost)}">
@@ -336,7 +336,7 @@ function renderTab() {
     };
     const num2 = (v) => (v == null ? '—' : money2(v));
     box.innerHTML = r.rows.length
-      ? `<div class="card-head"><h3>Сверка с площадками</h3><span class="muted small">наши начисления против отчёта площадки</span></div>
+      ? `<div class="card-head"><h3>Сверка с площадками</h3><span class="muted small">наши начисления и отчёт площадки</span></div>
       <table><thead><tr><th>Площадка</th><th class="num">Наша выручка</th><th class="num">Отчёт площадки</th><th class="num">Δ выручка</th>
         <th class="num">Наши расходы</th><th class="num">Отчёт площадки</th><th class="num">Δ расходы</th><th>Статус</th></tr></thead><tbody>
       ${r.rows.map((x) => `<tr><td>${mpTag(x.marketplace)}</td>
@@ -347,7 +347,7 @@ function renderTab() {
         <td>${badge(x.status)}</td></tr>`).join('')}
       </tbody></table>
       <div class="callout ${r.ok ? 'ok' : 'warn'}" style="margin-top:14px">
-        ${r.ok ? 'Начисления сходятся с отчётами площадок.' : `Расхождения: предупреждений ${r.warnings}, ошибок ${r.errors}. Разницу нужно разобрать до закрытия периода.`}
+        ${r.ok ? 'Начисления сходятся с отчётами площадок.' : `Расхождения: предупреждений ${r.warnings}, ошибок ${r.errors}.`}
       </div>`
       : empty('Отчётов площадок нет. Нажмите «Синхронизировать с площадками»');
   }
@@ -554,7 +554,7 @@ function openReturnForm() {
 
   const lastDate = state.meta?.bounds?.max ?? today();
   openModal(`
-    <header><div><h3>Возврат по продаже</h3><div class="muted small">товар вернётся на склад по своей себестоимости, прибыль пересчитается</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
+    <header><div><h3>Возврат по продаже</h3><div class="muted small">товар вернётся на склад по себестоимости, прибыль пересчитается</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
     <form class="form" id="f-return">
       <label class="full">Продажа<select name="sale_id" required>
         ${sales.map((s) => `<option value="${s.id}" data-price="${s.unit_price}" data-date="${s.date}">${dmy(s.date)} · ${esc(s.marketplace)} · ${esc(s.product)} · ${num(s.qty)} шт × ${money(s.unit_price)}</option>`).join('')}
@@ -587,7 +587,7 @@ function openReturnForm() {
       const r = await api('/api/returns', { method: 'POST', body: f });
       closeModal();
       await refresh();
-      const inv = r.invariants?.ok ? '' : ' Внимание: нарушены инварианты расчёта.';
+      const inv = r.invariants?.ok ? '' : ' Проверка расчётов не сошлась.';
       toast(`Возврат оформлен. Прибыль за период: ${money(r.summary.profit)}.${inv}`);
     } catch (err) { toast(`Ошибка: ${err.message}`); }
   };
@@ -595,7 +595,7 @@ function openReturnForm() {
 
 function openSaleForm() {
   openModal(`
-    <header><div><h3>Новая продажа</h3><div class="muted small">себестоимость спишется по FIFO автоматически</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
+    <header><div><h3>Новая продажа</h3><div class="muted small">себестоимость спишется по FIFO</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
     <form class="form" id="f-sale">
       <label>Товар<select name="product" required>${options(state.meta.products, 'id', 'name')}</select></label>
       <label>Площадка<select name="marketplace" required>${options(state.meta.marketplaces, 'code', 'name')}</select></label>
@@ -641,7 +641,7 @@ async function doSync({ backdatedFix } = {}) {
 function openSyncReport(res, { backdatedFix }) {
   openModal(`
     <header><div><h3>Синхронизация с маркетплейсами</h3>
-      <div class="muted small">имитация выгрузки продаж из Ozon и Wildberries</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
+      <div class="muted small">тестовая выгрузка продаж из Ozon и Wildberries</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
     <table><thead><tr><th>Площадка</th><th class="num">Получено</th><th class="num">Дублей отсечено</th><th class="num">Новых ревизий</th><th>Полнота</th></tr></thead><tbody>
       ${res.results.map((r) => `<tr><td>${mpTag(r.marketplace)}</td><td class="num">${r.received}</td>
         <td class="num">${r.deduplicated}</td><td class="num">${r.revisions}</td>
