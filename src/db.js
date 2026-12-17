@@ -10,13 +10,53 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { computeFifo, averageCostOfSale } from './fifo.js';
 
+import { assertInvariants } from './invariants.js';
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
+
+// ---------------------------------------------------------------------------
+//  Миграции. Версия хранится в PRAGMA user_version — так схему можно менять на
+//  работающей базе, не пересоздавая её. Каждая миграция применяется один раз
+//  и в транзакции: упавшая миграция не оставит базу в промежуточном состоянии.
+// ---------------------------------------------------------------------------
+export const MIGRATIONS = [
+  {
+    version: 1,
+    name: 'базовая схема',
+    up: (db) => db.exec(SCHEMA_SQL),
+  },
+  {
+    version: 2,
+    name: 'индекс журнала по источнику операции',
+    up: (db) => db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_ledger_source ON ledger_entries(source_type, source_id)',
+    ),
+  },
+];
+
+export function migrate(db, { quiet = false } = {}) {
+  const current = db.prepare('PRAGMA user_version').get().user_version;
+  for (const m of MIGRATIONS) {
+    if (m.version <= current) continue;
+    db.exec('BEGIN');
+    try {
+      m.up(db);
+      db.exec(`PRAGMA user_version = ${m.version}`); // номер — наша константа, не пользовательский ввод
+      db.exec('COMMIT');
+      if (!quiet) console.log(`· миграция ${m.version}: ${m.name}`);
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+  return db.prepare('PRAGMA user_version').get().user_version;
+}
 
 export function openDb(file = ':memory:') {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(SCHEMA_SQL);
+  migrate(db, { quiet: file === ':memory:' });
   return db;
 }
 
@@ -272,7 +312,12 @@ function rebuildInner(db) {
   // 3. Финансовый журнал.
   rebuildLedger(db);
 
-  return { anomalies };
+  // 4. Законы модели: остатки неотрицательны, поступило = списано + осталось,
+  //    журнал сходится с операциями. Нарушение бросает исключение, и транзакция
+  //    откатывается целиком — некорректные показатели в базу не попадут.
+  const invariants = assertInvariants(db);
+
+  return { anomalies, invariants };
 }
 
 function averageStockCost(db, productId) {
@@ -394,6 +439,25 @@ export function rebuildLedger(db) {
 
 function round(n) {
   return Math.round(n * 1e6) / 1e6;
+}
+
+/**
+ * Политика хранения сырых событий: удаляются старые ревизии, последняя
+ * ревизия каждой операции остаётся всегда — на ней держится проекция.
+ * Без этого raw_events растёт бесконечно.
+ */
+export function pruneRawEvents(db, { keepDays = 90 } = {}) {
+  const info = db
+    .prepare(
+      `DELETE FROM raw_events
+       WHERE received_at < datetime('now', ?)
+         AND revision < (SELECT MAX(r2.revision) FROM raw_events r2
+                         WHERE r2.marketplace_id = raw_events.marketplace_id
+                           AND r2.entity = raw_events.entity
+                           AND r2.external_id = raw_events.external_id)`,
+    )
+    .run(`-${Number(keepDays)} days`);
+  return Number(info.changes);
 }
 
 export { averageCostOfSale };

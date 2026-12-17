@@ -76,7 +76,9 @@ function render() {
     ? `Период ${state.from ? dmy(state.from) : '…'} — ${state.to ? dmy(state.to) : '…'}`
     : 'Все данные';
   $('#subtitle').textContent = `${scope} · ${sales.length} продаж, ${receipts.length} поступлений`;
-  $('#period-note').textContent = b.min ? `данные: ${dmy(b.min)} — ${dmy(b.max)}` : '';
+  $('#period-note').textContent = b.min
+    ? `данные: ${dmy(b.min)} — ${dmy(b.max)}${s.prev ? ` · сравнение с ${dmy(s.prev.from)} — ${dmy(s.prev.to)}` : ''}`
+    : '';
 
   renderKpis(s, sales.length);
   renderStructure(s);
@@ -89,18 +91,24 @@ function render() {
 }
 
 function renderKpis(s, salesCount) {
+  // Сравнение с предыдущим окном той же длины.
+  const cmp = (cur, before) => {
+    if (before == null || Math.abs(before) < 0.005) return '';
+    const d = ((cur - before) / Math.abs(before)) * 100;
+    return ` · ${d >= 0 ? '+' : '−'}${nf2.format(Math.abs(d))} % к прошлому периоду`;
+  };
   const cards = [
     { key: 'revenue', cls: 'accent', label: 'Выручка', value: money(s.revenue),
-      sub: `${salesCount} продаж`, drill: { title: 'Выручка: из каких операций сложилась', account: 'revenue' } },
+      sub: `${salesCount} продаж${cmp(s.revenue, s.prev?.revenue)}`, drill: { title: 'Выручка: из каких операций сложилась', account: 'revenue' } },
     { key: 'cogs', cls: '', label: 'Себестоимость (FIFO)', value: money(s.cogs),
       sub: s.revenue ? `${num((s.cogs / s.revenue) * 100)} % от выручки` : '—',
       drill: { title: 'Себестоимость: списанные партии (FIFO)', account: 'cogs' } },
     { key: 'gross', cls: '', label: 'Валовая прибыль', value: money(s.gross_profit),
       sub: `валовая маржа ${pct(s.gross_margin_pct)}`, drill: { title: 'Валовая прибыль = выручка − себестоимость', pnl: true } },
     { key: 'expenses', cls: 'warn', label: 'Расходы площадок', value: money(s.expenses),
-      sub: s.revenue ? `${num((s.expenses / s.revenue) * 100)} % выручки` : '—', drill: { expenses: true } },
+      sub: s.revenue ? `${num((s.expenses / s.revenue) * 100)} % выручки${cmp(s.expenses, s.prev?.expenses)}` : '—', drill: { expenses: true } },
     { key: 'profit', cls: s.profit >= 0 ? 'good' : 'bad', label: 'Чистая прибыль', value: money(s.profit),
-      sub: `маржа ${pct(s.margin_pct)}`, drill: { title: 'Чистая прибыль: полная расшифровка', pnl: true } },
+      sub: `маржа ${pct(s.margin_pct)}${cmp(s.profit, s.prev?.profit)}`, drill: { title: 'Чистая прибыль: полная расшифровка', pnl: true } },
     { key: 'stock', cls: '', label: 'Деньги в остатках', value: money(s.stock_value),
       sub: `${num(s.stock_qty)} шт на складе`, tab: 'stock' },
   ];
@@ -498,6 +506,51 @@ function openReceiptForm() {
   };
 }
 
+function openReturnForm() {
+  const sales = state.data.sales ?? [];
+  if (!sales.length) return void toast('Нет продаж за период — возврат оформить не по чему');
+
+  const lastDate = state.meta?.bounds?.max ?? today();
+  openModal(`
+    <header><div><h3>Возврат по продаже</h3><div class="muted small">товар вернётся на склад по своей себестоимости, прибыль пересчитается</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
+    <form class="form" id="f-return">
+      <label class="full">Продажа<select name="sale_id" required>
+        ${sales.map((s) => `<option value="${s.id}" data-price="${s.unit_price}" data-date="${s.date}">${dmy(s.date)} · ${esc(s.marketplace)} · ${esc(s.product)} · ${num(s.qty)} шт × ${money(s.unit_price)}</option>`).join('')}
+      </select></label>
+      <label>Дата возврата<input type="date" name="date" value="${lastDate}" required></label>
+      <label>Количество<input type="number" name="qty" min="1" step="1" value="1" required></label>
+      <label>Цена возврата, ₽<input type="number" name="unit_price" min="0" step="0.01" value="${sales[0].unit_price}" required></label>
+      <div class="actions"><button class="btn primary" type="submit">Оформить возврат</button>
+        <button class="btn ghost" type="button" data-close>Отмена</button></div>
+    </form>`);
+
+  modalEl.querySelector('[data-close]').onclick = closeModal;
+  const form = $('#f-return');
+  const select = form.querySelector('[name="sale_id"]');
+  const dateInput = form.querySelector('[name="date"]');
+  const priceInput = form.querySelector('[name="unit_price"]');
+  const syncSale = () => {
+    const opt = select.selectedOptions[0];
+    priceInput.value = opt.dataset.price;
+    dateInput.min = opt.dataset.date;
+    if (dateInput.value < opt.dataset.date) dateInput.value = opt.dataset.date;
+  };
+  select.onchange = syncSale;
+  syncSale();
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    try {
+      const r = await api('/api/returns', { method: 'POST', body: f });
+      closeModal();
+      await refresh();
+      const inv = r.invariants?.ok ? '' : ' Внимание: нарушены инварианты расчёта.';
+      toast(`Возврат оформлен. Прибыль за период: ${money(r.summary.profit)}.${inv}`);
+    } catch (err) { toast(`Ошибка: ${err.message}`); }
+  };
+}
+
 function openSaleForm() {
   openModal(`
     <header><div><h3>Новая продажа</h3><div class="muted small">себестоимость спишется по FIFO автоматически</div></div><button class="close" type="button" aria-label="Закрыть">×</button></header>
@@ -583,12 +636,31 @@ function today() {
   const t = new Date();
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 }
+const isoDay = (d) => d.toISOString().slice(0, 10);
+/** Календарные границы периода, в котором лежит дата isoDate. */
+function periodBounds(isoDate, kind) {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  if (kind === 'month') {
+    return { from: isoDay(new Date(Date.UTC(y, m, 1))), to: isoDay(new Date(Date.UTC(y, m + 1, 0))) };
+  }
+  if (kind === 'quarter') {
+    const q = Math.floor(m / 3) * 3;
+    return { from: isoDay(new Date(Date.UTC(y, q, 1))), to: isoDay(new Date(Date.UTC(y, q + 3, 0))) };
+  }
+  return { from: `${y}-01-01`, to: `${y}-12-31` };
+}
+
 function applyPreset(preset) {
   const b = state.meta?.bounds ?? {};
   state.preset = preset;
   if (preset === 'all') { state.from = ''; state.to = ''; }
   if (preset === 'dec') { state.from = '2025-12-01'; state.to = '2025-12-31'; }
   if (preset === 'week') { state.from = '2025-12-05'; state.to = b.max ?? ''; }
+  if (b.max && ['month', 'quarter', 'year'].includes(preset)) {
+    Object.assign(state, periodBounds(b.max, preset));
+  }
   $('#from').value = state.from;
   $('#to').value = state.to;
   for (const c of document.querySelectorAll('.chip')) {
@@ -609,6 +681,7 @@ async function init() {
     } catch (err) { toast(`Ошибка синхронизации: ${err.message}`); }
   };
   $('#btn-receipt').onclick = openReceiptForm;
+  $('#btn-return').onclick = openReturnForm;
   $('#btn-sale').onclick = openSaleForm;
   $('#btn-reset').onclick = async () => {
     if (!confirm('Вернуть исходные тестовые данные? Добавленные операции будут удалены.')) return;

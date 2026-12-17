@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Версия Node
+        run: node --version
+
+      - name: Синтаксис клиента
+        run: node --check public/app.js
+
+      - name: Автотесты бизнес-логики
+        run: npm test
+
+      - name: Миграции и наполнение на чистой базе
+        run: npm run seed -- --fresh
+
+      - name: Инварианты финансовой модели
+        run: npm run check

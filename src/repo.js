@@ -15,7 +15,27 @@ function period(alias, from, to) {
 const round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 // --------------------------------------------------------------- KPI-сводка
-export function getSummary(db, { from, to } = {}) {
+const isoOf = (d) => d.toISOString().slice(0, 10);
+
+function shiftIso(iso, days) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return isoOf(d);
+}
+
+/** Предыдущее окно той же длины — для сравнения «стало / было». */
+function previousPeriod(from, to) {
+  if (!from || !to) return null;
+  const days = Math.round(
+    (new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86400000,
+  ) + 1;
+  if (days <= 0) return null;
+  const prevTo = shiftIso(from, -1);
+  return { from: shiftIso(prevTo, -(days - 1)), to: prevTo };
+}
+
+/** Финансовый итог за окно — единственный источник всех денежных KPI. */
+function financeTotals(db, from, to) {
   const p = period('l', from, to);
   const fin = db
     .prepare(
@@ -34,6 +54,20 @@ export function getSummary(db, { from, to } = {}) {
   const gross = round(revenue - cogs);
   const profit = round(gross - expenses);
 
+  return {
+    revenue,
+    cogs,
+    gross_profit: gross,
+    gross_margin_pct: revenue ? round((gross / revenue) * 100) : 0,
+    expenses,
+    profit,
+    margin_pct: revenue ? round((profit / revenue) * 100) : 0,
+  };
+}
+
+export function getSummary(db, { from, to } = {}) {
+  const cur = financeTotals(db, from, to);
+
   const stock = db
     .prepare(
       `SELECT COALESCE(SUM(qty_left), 0) AS qty, COALESCE(SUM(value_left), 0) AS value
@@ -49,19 +83,17 @@ export function getSummary(db, { from, to } = {}) {
     )
     .get(...period('s', from, to).params, ...period('r', from, to).params);
 
+  const prevRange = previousPeriod(from, to);
+
   return {
     period: { from: from ?? null, to: to ?? null },
-    revenue,
-    cogs,
-    gross_profit: gross,
-    gross_margin_pct: revenue ? round((gross / revenue) * 100) : 0,
-    expenses,
-    profit,
-    margin_pct: revenue ? round((profit / revenue) * 100) : 0,
+    ...cur,
     stock_qty: round(stock.qty),
     stock_value: round(stock.value),
     sales_count: ops.sales_count,
     receipts_count: ops.receipts_count,
+    // Сравнение с предыдущим окном той же длины (null, если период не задан).
+    prev: prevRange ? { ...prevRange, ...financeTotals(db, prevRange.from, prevRange.to) } : null,
   };
 }
 
@@ -152,21 +184,33 @@ export function getExpenses(db, { from, to } = {}) {
 }
 
 // ----------------------------------------------------------------- операции
-export function getReceipts(db, { from, to, product } = {}) {
+// Пагинация: limit > 0 включает ограничение выборки (для больших историй).
+const page = ({ limit, offset }) => {
+  const n = Number(limit) || 0;
+  if (n <= 0) return { clause: '', params: [] };
+  return {
+    clause: ' LIMIT ? OFFSET ?',
+    params: [Math.min(n, 5000), Math.max(0, Number(offset) || 0)],
+  };
+};
+
+export function getReceipts(db, { from, to, product, limit, offset } = {}) {
   const p = period('r', from, to);
+  const pg = page({ limit, offset });
   return db
     .prepare(
       `SELECT r.id, r.date, p.name AS product, p.sku, r.qty, r.unit_cost,
               ROUND(r.qty * r.unit_cost, 2) AS amount, r.source, r.doc_no
        FROM receipts r JOIN products p ON p.id = r.product_id
        WHERE 1 = 1 ${p.clause} ${product ? 'AND (p.sku = ? OR p.name = ?)' : ''}
-       ORDER BY r.date, r.id`,
+       ORDER BY r.date, r.id${pg.clause}`,
     )
-    .all(...p.params, ...(product ? [product, product] : []));
+    .all(...p.params, ...(product ? [product, product] : []), ...pg.params);
 }
 
-export function getSales(db, { from, to, product, marketplace } = {}) {
+export function getSales(db, { from, to, product, marketplace, limit, offset } = {}) {
   const p = period('sp', from, to);
+  const pg = page({ limit, offset });
   const extra = [];
   const extraParams = [];
   if (product) { extra.push('(pr.sku = ? OR pr.name = ?)'); extraParams.push(product, product); }
@@ -180,9 +224,9 @@ export function getSales(db, { from, to, product, marketplace } = {}) {
        JOIN products pr    ON pr.id = sp.product_id
        JOIN marketplaces m ON m.id = sp.marketplace_id
        WHERE 1 = 1 ${p.clause} ${extra.length ? 'AND ' + extra.join(' AND ') : ''}
-       ORDER BY sp.date, sp.sale_id`,
+       ORDER BY sp.date, sp.sale_id${pg.clause}`,
     )
-    .all(...p.params, ...extraParams);
+    .all(...p.params, ...extraParams, ...pg.params);
 }
 
 // --------------------------------------------------------------- детализация
@@ -271,8 +315,9 @@ export function getStock(db) {
 }
 
 // ------------------------------------------------------------- журнал проводок
-export function getLedger(db, { from, to, account } = {}) {
+export function getLedger(db, { from, to, account, limit, offset } = {}) {
   const p = period('l', from, to);
+  const pg = page({ limit, offset });
   return db
     .prepare(
       `SELECT l.id, l.date, l.account, l.amount, l.source_type, l.source_id, l.memo,
@@ -281,9 +326,9 @@ export function getLedger(db, { from, to, account } = {}) {
        LEFT JOIN products p ON p.id = l.product_id
        LEFT JOIN marketplaces m ON m.id = l.marketplace_id
        WHERE 1 = 1 ${p.clause} ${account ? 'AND l.account = ?' : ''}
-       ORDER BY l.date, l.id`,
+       ORDER BY l.date, l.id${pg.clause}`,
     )
-    .all(...p.params, ...(account ? [account] : []));
+    .all(...p.params, ...(account ? [account] : []), ...pg.params);
 }
 
 export function getAnomalies(db) {

@@ -4,23 +4,56 @@
 // ============================================================================
 
 import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, extname, normalize } from 'node:path';
 import {
-  openDb, seedDb, rebuild, addReceipt, addSale,
+  openDb, seedDb, rebuild, addReceipt, addSale, addReturn,
 } from './db.js';
 import {
   getSummary, getPnlBreakdown, getExpenses, getReceipts, getSales,
   getSaleDetail, getStock, getLedger, getAnomalies, getPeriodBounds,
 } from './repo.js';
 import { mockFetch, mockBackdatedFix, ingestEvents } from './mocks/marketplaces.js';
+import { checkInvariants } from './invariants.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
 const PUBLIC_DIR = join(ROOT, 'public');
 const DB_FILE = process.env.EXPIM_DB ?? join(ROOT, 'data', 'expim.db');
 const PORT = Number(process.env.PORT ?? 3000);
+
+// ------------------------------------------------------------------ доступ
+// Демо-режим: токены не заданы — API открыт (прототип для локального запуска).
+// EXPIM_TOKEN       — если задан, любой /api-запрос требует Bearer-токен.
+// EXPIM_ADMIN_TOKEN — если задан, сброс данных (/api/reset) требует его.
+const AUTH_TOKEN = process.env.EXPIM_TOKEN ?? '';
+const ADMIN_TOKEN = process.env.EXPIM_ADMIN_TOKEN ?? '';
+
+const safeEqual = (a, b) => {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+const bearer = (req) => {
+  const raw = req.headers.authorization ?? '';
+  return raw.startsWith('Bearer ') ? raw.slice(7) : '';
+};
+
+/** @returns {null | {status:number, message:string}} */
+function authorize(req, path) {
+  const token = bearer(req) || req.headers['x-admin-token'] || '';
+  if (path === '/api/reset') {
+    if (!ADMIN_TOKEN && !AUTH_TOKEN) return null; // демо-режим
+    const expected = ADMIN_TOKEN || AUTH_TOKEN;
+    return safeEqual(token, expected)
+      ? null
+      : { status: 403, message: 'Сброс данных требует прав администратора' };
+  }
+  if (!AUTH_TOKEN) return null;
+  return safeEqual(token, AUTH_TOKEN) ? null : { status: 401, message: 'Требуется токен доступа' };
+}
 
 // ------------------------------------------------------------------ запуск
 export function createApp({ seed = true } = {}) {
@@ -57,6 +90,8 @@ export function createApp({ seed = true } = {}) {
 // -------------------------------------------------------------------- API
 async function handleApi(db, req, res, url) {
   const path = url.pathname;
+  const denied = authorize(req, path);
+  if (denied) return sendJson(res, denied.status, { error: denied.message });
   const q = Object.fromEntries(url.searchParams);
   const filters = { from: q.from || null, to: q.to || null };
   const method = req.method;
@@ -91,16 +126,16 @@ async function handleApi(db, req, res, url) {
     return sendJson(res, 200, getExpenses(db, filters));
   }
   if (method === 'GET' && path === '/api/receipts') {
-    return sendJson(res, 200, getReceipts(db, { ...filters, product: q.product }));
+    return sendJson(res, 200, getReceipts(db, { ...filters, product: q.product, limit: q.limit, offset: q.offset }));
   }
   if (method === 'GET' && path === '/api/sales') {
-    return sendJson(res, 200, getSales(db, { ...filters, product: q.product, marketplace: q.marketplace }));
+    return sendJson(res, 200, getSales(db, { ...filters, product: q.product, marketplace: q.marketplace, limit: q.limit, offset: q.offset }));
   }
   if (method === 'GET' && path === '/api/stock') {
     return sendJson(res, 200, getStock(db));
   }
   if (method === 'GET' && path === '/api/ledger') {
-    return sendJson(res, 200, getLedger(db, { ...filters, account: q.account }));
+    return sendJson(res, 200, getLedger(db, { ...filters, account: q.account, limit: q.limit, offset: q.offset }));
   }
   if (method === 'GET' && path === '/api/anomalies') {
     return sendJson(res, 200, getAnomalies(db));
@@ -133,8 +168,8 @@ async function handleApi(db, req, res, url) {
       return sendJson(res, 400, { error: 'Количество > 0, цена ≥ 0' });
     }
     const id = addReceipt(db, body);
-    const { anomalies } = rebuild(db);
-    return sendJson(res, 201, { id, anomalies, summary: getSummary(db, {}) });
+    const { anomalies, invariants } = rebuild(db);
+    return sendJson(res, 201, { id, anomalies, invariants, summary: getSummary(db, {}) });
   }
 
   if (method === 'POST' && path === '/api/sales') {
@@ -152,8 +187,8 @@ async function handleApi(db, req, res, url) {
     const expError = validateExpenses(body.expenses);
     if (expError) return sendJson(res, 400, { error: expError });
     const id = addSale(db, body);
-    const { anomalies } = rebuild(db);
-    return sendJson(res, 201, { id, anomalies, summary: getSummary(db, {}) });
+    const { anomalies, invariants } = rebuild(db);
+    return sendJson(res, 201, { id, anomalies, invariants, summary: getSummary(db, {}) });
   }
 
   if (method === 'POST' && path === '/api/sync') {
@@ -208,6 +243,61 @@ async function handleApi(db, req, res, url) {
         )
         .all(),
     });
+  }
+
+  if (method === 'GET' && path === '/api/invariants') {
+    return sendJson(res, 200, checkInvariants(db));
+  }
+
+  if (method === 'POST' && path === '/api/returns') {
+    const body = await readBody(req);
+    if (!isObject(body)) return sendJson(res, 400, { error: 'Тело запроса должно быть объектом' });
+    for (const field of ['sale_id', 'date', 'qty']) {
+      if (body[field] === undefined || body[field] === '') {
+        return sendJson(res, 400, { error: `Поле «${field}» обязательно` });
+      }
+    }
+    if (!isDate(body.date)) return sendJson(res, 400, { error: 'Дата в формате ГГГГ-ММ-ДД' });
+    if (!isAmount(body.qty) || Number(body.qty) <= 0) {
+      return sendJson(res, 400, { error: 'Количество > 0' });
+    }
+    const sale = db
+      .prepare(
+        `SELECT s.id, s.product_id, s.marketplace_id, s.date, s.qty, s.unit_price
+         FROM sales s WHERE s.id = ?`,
+      )
+      .get(Number(body.sale_id));
+    if (!sale) return sendJson(res, 404, { error: 'Продажа не найдена' });
+    if (body.date < sale.date) {
+      return sendJson(res, 400, { error: 'Дата возврата не может быть раньше даты продажи' });
+    }
+    if (body.unit_price !== undefined && body.unit_price !== '' && !isAmount(body.unit_price)) {
+      return sendJson(res, 400, { error: 'Цена возврата должна быть ≥ 0' });
+    }
+
+    // Нельзя вернуть больше, чем продано, с учётом уже оформленных возвратов.
+    const returned = db
+      .prepare('SELECT COALESCE(SUM(qty), 0) AS qty FROM returns WHERE sale_id = ?')
+      .get(sale.id).qty;
+    const qty = Number(body.qty);
+    if (returned + qty > sale.qty + 1e-9) {
+      return sendJson(res, 400, {
+        error: `По продаже #${sale.id} продано ${sale.qty}, уже возвращено ${returned}, доступно ${sale.qty - returned}`,
+      });
+    }
+
+    const id = addReturn(db, {
+      sale_id: sale.id,
+      product: sale.product_id,      // товар берётся из продажи, а не из запроса
+      marketplace: sale.marketplace_id,
+      date: body.date,
+      qty,
+      unit_price: body.unit_price === undefined || body.unit_price === ''
+        ? sale.unit_price
+        : Number(body.unit_price),
+    });
+    const { anomalies, invariants } = rebuild(db);
+    return sendJson(res, 201, { id, anomalies, invariants, summary: getSummary(db, {}) });
   }
 
   if (method === 'POST' && path === '/api/reset') {
@@ -336,6 +426,11 @@ function serveStatic(res, pathname) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { server } = createApp();
   server.listen(PORT, () => {
-    console.log(`\n  EXPIM · аналитика  →  http://localhost:${PORT}\n`);
+    console.log(`\n  EXPIM · аналитика  →  http://localhost:${PORT}`);
+    console.log(
+      AUTH_TOKEN || ADMIN_TOKEN
+        ? `  доступ: токен включён${ADMIN_TOKEN ? ', сброс данных только с токеном администратора' : ''}`
+        : '  доступ: демо-режим без токена (EXPIM_TOKEN / EXPIM_ADMIN_TOKEN не заданы)\n',
+    );
   });
 }

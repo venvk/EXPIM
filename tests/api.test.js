@@ -149,6 +149,45 @@ test('ответы содержат базовые защитные заголо
   assert.ok(res.headers.get('content-security-policy'), 'есть CSP');
 });
 
+test('POST /api/returns отклоняет невозможный возврат', async () => {
+  const missing = await post('/api/returns', { sale_id: 99999, date: '2025-12-20', qty: 1 });
+  assert.equal(missing.status, 404);
+
+  const { body: sales } = await get('/api/sales');
+  const tooMany = await post('/api/returns', {
+    sale_id: sales[0].id, date: '2025-12-20', qty: sales[0].qty + 1,
+  });
+  assert.equal(tooMany.status, 400);
+  assert.match(tooMany.body.error, /доступно/);
+});
+
+test('POST /api/returns уменьшает прибыль и возвращает товар на склад', async () => {
+  const { body: sales } = await get('/api/sales');
+  const sale = sales[0];
+  const before = (await get('/api/summary')).body;
+  const { status, body } = await post('/api/returns', {
+    sale_id: sale.id, date: '2025-12-20', qty: 1, unit_price: 1500,
+  });
+  assert.equal(status, 201);
+  assert.equal(body.invariants.ok, true, 'инварианты соблюдены после возврата');
+  assert.equal(body.summary.revenue, before.revenue - 1500);
+  assert.equal(body.summary.stock_value, before.stock_value + 900, 'товар вернулся по своей себестоимости');
+  assert.equal(
+    Math.round((body.summary.profit - before.profit) * 100) / 100,
+    -600,
+    'прибыль упала только на маржу возврата',
+  );
+});
+
+test('GET /api/invariants подтверждает корректность модели', async () => {
+  const { status, body } = await get('/api/invariants');
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.ok(body.checks.length >= 5, 'проверяются все законы модели');
+  const failed = body.checks.filter((c) => !c.ok);
+  assert.deepEqual(failed, [], JSON.stringify(failed));
+});
+
 test('POST /api/reset сбрасывает данные даже при наличии возврата', async () => {
   const db = app.db;
   const sale = db.prepare('SELECT id, product_id, marketplace_id FROM sales ORDER BY date LIMIT 1').get();

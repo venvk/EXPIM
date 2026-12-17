@@ -12,7 +12,7 @@
 // ============================================================================
 
 import { createHash } from 'node:crypto';
-import { marketplaceId, addSale, addReturn, rebuild } from '../db.js';
+import { marketplaceId, addSale, addReturn, rebuild, pruneRawEvents } from '../db.js';
 
 const hash = (obj) => createHash('sha256').update(JSON.stringify(obj)).digest('hex');
 
@@ -159,6 +159,7 @@ export function ingestEvents(
   ).run(mpId, entity, periodTo ?? null);
 
   rebuild(db);
+  pruneRawEvents(db); // старые ревизии не храним бесконечно
 
   return {
     run_id: runId,
@@ -184,20 +185,28 @@ function applyLatestEvents(db, { mpId, entity }) {
     .all(mpId, entity, mpId, entity);
 
   const out = [];
+  if (entity !== 'sales') return out;
+
+  // Справочник и уже известные операции читаются один раз, а не в цикле.
+  const mc = db.prepare('SELECT code FROM marketplaces WHERE id = ?').get(mpId)?.code;
+  const existingKeys = new Map(
+    db
+      .prepare('SELECT id, external_key FROM sales WHERE external_key LIKE ?')
+      .all(`${mpId}:${entity}:%`)
+      .map((r) => [r.external_key, r.id]),
+  );
+
   for (const row of rows) {
     const p = JSON.parse(row.payload);
     const externalKey = `${mpId}:${entity}:${row.external_id}`;
-    const mc = db.prepare('SELECT code FROM marketplaces WHERE id = ?').get(mpId).code;
+    const existingId = existingKeys.get(externalKey);
 
-    if (entity !== 'sales') continue;
-
-    const existing = db.prepare('SELECT id FROM sales WHERE external_key = ?').get(externalKey);
-    if (existing) {
+    if (existingId) {
       db.prepare('UPDATE sales SET date = ?, qty = ?, unit_price = ? WHERE id = ?')
-        .run(p.date, p.quantity, p.price, existing.id);
-      db.prepare('DELETE FROM sale_expenses WHERE sale_id = ?').run(existing.id);
-      addSaleExpensesRaw(db, existing.id, p.expenses);
-      out.push({ external_id: row.external_id, action: 'updated', sale_id: existing.id });
+        .run(p.date, p.quantity, p.price, existingId);
+      db.prepare('DELETE FROM sale_expenses WHERE sale_id = ?').run(existingId);
+      addSaleExpensesRaw(db, existingId, p.expenses);
+      out.push({ external_id: row.external_id, action: 'updated', sale_id: existingId });
     } else {
       const product = p.offer_id ?? p.nm_id;
       const saleId = addSale(db, {
@@ -209,6 +218,7 @@ function applyLatestEvents(db, { mpId, entity }) {
         expenses: p.expenses,
         external_key: externalKey,
       });
+      existingKeys.set(externalKey, saleId);
       out.push({ external_id: row.external_id, action: 'inserted', sale_id: saleId });
     }
   }
