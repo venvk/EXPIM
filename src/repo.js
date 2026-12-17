@@ -1,0 +1,308 @@
+// ============================================================================
+//  Отчётный слой. Все цифры интерфейса берутся отсюда.
+//  Источники: v_sales_pnl (продажа + FIFO-себестоимость + расходы),
+//  ledger_entries (журнал проводок для детализации), v_stock_lots (остатки).
+// ============================================================================
+
+function period(alias, from, to) {
+  const where = [];
+  const params = [];
+  if (from) { where.push(`${alias}.date >= ?`); params.push(from); }
+  if (to)   { where.push(`${alias}.date <= ?`); params.push(to); }
+  return { clause: where.length ? ` AND ${where.join(' AND ')}` : '', params };
+}
+
+const round = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+// --------------------------------------------------------------- KPI-сводка
+export function getSummary(db, { from, to } = {}) {
+  const p = period('l', from, to);
+  const fin = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN account = 'revenue' THEN amount END), 0) AS revenue,
+         COALESCE(-SUM(CASE WHEN account = 'cogs'    THEN amount END), 0) AS cogs,
+         COALESCE(-SUM(CASE WHEN account = 'expense' THEN amount END), 0) AS expenses
+       FROM ledger_entries l
+       WHERE 1 = 1 ${p.clause}`,
+    )
+    .get(...p.params);
+
+  const revenue = round(fin.revenue);
+  const cogs = round(fin.cogs);
+  const expenses = round(fin.expenses);
+  const gross = round(revenue - cogs);
+  const profit = round(gross - expenses);
+
+  const stock = db
+    .prepare(
+      `SELECT COALESCE(SUM(qty_left), 0) AS qty, COALESCE(SUM(value_left), 0) AS value
+       FROM v_stock_lots WHERE qty_left > 0`,
+    )
+    .get();
+
+  const ops = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM sales s WHERE 1=1 ${period('s', from, to).clause}) AS sales_count,
+         (SELECT COUNT(*) FROM receipts r WHERE 1=1 ${period('r', from, to).clause}) AS receipts_count`,
+    )
+    .get(...period('s', from, to).params, ...period('r', from, to).params);
+
+  return {
+    period: { from: from ?? null, to: to ?? null },
+    revenue,
+    cogs,
+    gross_profit: gross,
+    gross_margin_pct: revenue ? round((gross / revenue) * 100) : 0,
+    expenses,
+    profit,
+    margin_pct: revenue ? round((profit / revenue) * 100) : 0,
+    stock_qty: round(stock.qty),
+    stock_value: round(stock.value),
+    sales_count: ops.sales_count,
+    receipts_count: ops.receipts_count,
+  };
+}
+
+// --------------------------------------------------- разрез товар/площадка
+export function getPnlBreakdown(db, { from, to, groupBy = 'product' } = {}) {
+  const p = period('sp', from, to);
+  const keys = {
+    product: { select: 'p.sku AS sku, p.name AS label', group: 'p.id', join: '' },
+    marketplace: { select: 'm.code AS sku, m.name AS label', group: 'm.id', join: '' },
+    'product-marketplace': {
+      select: "p.sku || ' · ' || m.code AS sku, p.name || ' · ' || m.name AS label",
+      group: 'p.id, m.id',
+      join: '',
+    },
+  }[groupBy];
+  if (!keys) throw new Error(`Неизвестная разбивка: ${groupBy}`);
+
+  return db
+    .prepare(
+      `SELECT ${keys.select},
+              SUM(sp.qty)          AS qty,
+              ROUND(SUM(sp.revenue), 2)      AS revenue,
+              ROUND(SUM(sp.cogs), 2)         AS cogs,
+              ROUND(SUM(sp.revenue - sp.cogs), 2) AS gross_profit,
+              ROUND(SUM(sp.expenses), 2)     AS expenses,
+              ROUND(SUM(sp.net_profit), 2)   AS profit,
+              ROUND(100.0 * SUM(sp.net_profit) / NULLIF(SUM(sp.revenue), 0), 2) AS margin_pct
+       FROM v_sales_pnl sp
+       JOIN products p     ON p.id = sp.product_id
+       JOIN marketplaces m ON m.id = sp.marketplace_id
+       WHERE 1 = 1 ${p.clause}
+       GROUP BY ${keys.group}
+       ORDER BY profit DESC`,
+    )
+    .all(...p.params);
+}
+
+// --------------------------------------------------------- структура расходов
+export function getExpenses(db, { from, to } = {}) {
+  const p = period('s', from, to);
+  const byKind = db
+    .prepare(
+      `SELECT e.kind AS kind, ROUND(SUM(e.amount), 2) AS amount
+       FROM sale_expenses e JOIN sales s ON s.id = e.sale_id
+       WHERE 1 = 1 ${p.clause}
+       GROUP BY e.kind ORDER BY amount DESC`,
+    )
+    .all(...p.params);
+
+  const p2 = period('s', from, to);
+  const byMarketplace = db
+    .prepare(
+      `SELECT m.code AS marketplace, ROUND(SUM(e.amount), 2) AS amount
+       FROM sale_expenses e
+       JOIN sales s ON s.id = e.sale_id
+       JOIN marketplaces m ON m.id = s.marketplace_id
+       WHERE 1 = 1 ${p2.clause}
+       GROUP BY m.id ORDER BY amount DESC`,
+    )
+    .all(...p2.params);
+
+  const p3 = period('s', from, to);
+  const bySale = db
+    .prepare(
+      `SELECT s.id AS sale_id, s.date AS date, p.name AS product, m.code AS marketplace,
+              e.kind AS kind, e.amount AS amount
+       FROM sale_expenses e
+       JOIN sales s ON s.id = e.sale_id
+       JOIN products p ON p.id = s.product_id
+       JOIN marketplaces m ON m.id = s.marketplace_id
+       WHERE 1 = 1 ${p3.clause}
+       ORDER BY e.amount DESC`,
+    )
+    .all(...p3.params);
+
+  const total = round(byKind.reduce((a, r) => a + r.amount, 0));
+  return { total, by_kind: byKind, by_marketplace: byMarketplace, rows: bySale };
+}
+
+// ----------------------------------------------------------------- операции
+export function getReceipts(db, { from, to, product } = {}) {
+  const p = period('r', from, to);
+  return db
+    .prepare(
+      `SELECT r.id, r.date, p.name AS product, p.sku, r.qty, r.unit_cost,
+              ROUND(r.qty * r.unit_cost, 2) AS amount, r.source, r.doc_no
+       FROM receipts r JOIN products p ON p.id = r.product_id
+       WHERE 1 = 1 ${p.clause} ${product ? 'AND (p.sku = ? OR p.name = ?)' : ''}
+       ORDER BY r.date, r.id`,
+    )
+    .all(...p.params, ...(product ? [product, product] : []));
+}
+
+export function getSales(db, { from, to, product, marketplace } = {}) {
+  const p = period('sp', from, to);
+  const extra = [];
+  const extraParams = [];
+  if (product) { extra.push('(pr.sku = ? OR pr.name = ?)'); extraParams.push(product, product); }
+  if (marketplace) { extra.push('m.code = ?'); extraParams.push(marketplace); }
+  return db
+    .prepare(
+      `SELECT sp.sale_id AS id, sp.date, pr.name AS product, pr.sku, m.code AS marketplace,
+              sp.qty, sp.unit_price, sp.revenue, sp.cogs, sp.expenses, sp.net_profit,
+              ROUND(100.0 * sp.net_profit / NULLIF(sp.revenue, 0), 2) AS margin_pct
+       FROM v_sales_pnl sp
+       JOIN products pr    ON pr.id = sp.product_id
+       JOIN marketplaces m ON m.id = sp.marketplace_id
+       WHERE 1 = 1 ${p.clause} ${extra.length ? 'AND ' + extra.join(' AND ') : ''}
+       ORDER BY sp.date, sp.sale_id`,
+    )
+    .all(...p.params, ...extraParams);
+}
+
+// --------------------------------------------------------------- детализация
+export function getSaleDetail(db, saleId) {
+  const sale = db
+    .prepare(
+      `SELECT s.id, s.date, p.name AS product, p.sku, m.code AS marketplace,
+              s.qty, s.unit_price, ROUND(s.qty * s.unit_price, 2) AS revenue
+       FROM sales s
+       JOIN products p ON p.id = s.product_id
+       JOIN marketplaces m ON m.id = s.marketplace_id
+       WHERE s.id = ?`,
+    )
+    .get(saleId);
+  if (!sale) return null;
+
+  const consumptions = db
+    .prepare(
+      `SELECT f.qty, f.unit_cost, f.amount,
+              r.id AS receipt_id, r.date AS receipt_date, r.doc_no
+       FROM fifo_consumptions f
+       LEFT JOIN receipts r ON r.id = f.receipt_id
+       WHERE f.sale_id = ?
+       ORDER BY f.id`,
+    )
+    .all(saleId);
+
+  const expenses = db
+    .prepare('SELECT kind, amount FROM sale_expenses WHERE sale_id = ? ORDER BY amount DESC')
+    .all(saleId);
+
+  const cogs = round(consumptions.reduce((a, c) => a + c.amount, 0));
+  const expTotal = round(expenses.reduce((a, e) => a + e.amount, 0));
+  const profit = round(sale.revenue - cogs - expTotal);
+
+  const entries = db
+    .prepare(
+      `SELECT id, date, account, amount, memo
+       FROM ledger_entries
+       WHERE (source_type IN ('sale', 'cogs') AND source_id = ?)
+          OR (source_type = 'expense'         AND source_id = ?)
+       ORDER BY CASE account WHEN 'revenue' THEN 1 WHEN 'cogs' THEN 2 ELSE 3 END, id`,
+    )
+    .all(saleId, saleId);
+
+  return {
+    ...sale,
+    cogs,
+    expenses_total: expTotal,
+    profit,
+    margin_pct: sale.revenue ? round((profit / sale.revenue) * 100) : 0,
+    fifo: consumptions,
+    expenses,
+    entries,
+  };
+}
+
+// -------------------------------------------------------------- остатки
+export function getStock(db) {
+  const rows = db
+    .prepare(
+      `SELECT p.sku, p.name AS product, l.receipt_id, l.receipt_date,
+              l.qty_in, l.qty_out, l.qty_left, l.unit_cost, ROUND(l.value_left, 2) AS value_left
+       FROM v_stock_lots l JOIN products p ON p.id = l.product_id
+       WHERE l.qty_left > 0
+       ORDER BY p.name, l.receipt_date`,
+    )
+    .all();
+  const totals = db
+    .prepare(
+      `SELECT COALESCE(SUM(qty_left), 0) AS qty, ROUND(COALESCE(SUM(value_left), 0), 2) AS value
+       FROM v_stock_lots WHERE qty_left > 0`,
+    )
+    .get();
+  const byProduct = db
+    .prepare(
+      `SELECT p.sku, p.name AS product, SUM(l.qty_left) AS qty,
+              ROUND(SUM(l.value_left), 2) AS value,
+              ROUND(SUM(l.value_left) / NULLIF(SUM(l.qty_left), 0), 2) AS avg_cost
+       FROM v_stock_lots l JOIN products p ON p.id = l.product_id
+       WHERE l.qty_left > 0
+       GROUP BY p.id ORDER BY value DESC`,
+    )
+    .all();
+  return { totals: { qty: round(totals.qty), value: round(totals.value) }, by_product: byProduct, lots: rows };
+}
+
+// ------------------------------------------------------------- журнал проводок
+export function getLedger(db, { from, to, account } = {}) {
+  const p = period('l', from, to);
+  return db
+    .prepare(
+      `SELECT l.id, l.date, l.account, l.amount, l.source_type, l.source_id, l.memo,
+              p.name AS product, m.code AS marketplace
+       FROM ledger_entries l
+       LEFT JOIN products p ON p.id = l.product_id
+       LEFT JOIN marketplaces m ON m.id = l.marketplace_id
+       WHERE 1 = 1 ${p.clause} ${account ? 'AND l.account = ?' : ''}
+       ORDER BY l.date, l.id`,
+    )
+    .all(...p.params, ...(account ? [account] : []));
+}
+
+export function getAnomalies(db) {
+  // Продажи, списанные раньше даты поступления, и нехватки остатка.
+  return db
+    .prepare(
+      `SELECT s.id AS sale_id, s.date AS sale_date, p.name AS product,
+              f.qty, f.unit_cost, r.date AS receipt_date, r.id AS receipt_id,
+              CASE WHEN f.receipt_id IS NULL THEN 'shortage'
+                   WHEN r.date > s.date     THEN 'negative_stock'
+                   ELSE 'ok' END AS type
+       FROM fifo_consumptions f
+       JOIN sales s ON s.id = f.sale_id
+       JOIN products p ON p.id = s.product_id
+       LEFT JOIN receipts r ON r.id = f.receipt_id
+       WHERE f.receipt_id IS NULL OR r.date > s.date
+       ORDER BY s.date, s.id`,
+    )
+    .all();
+}
+
+export function getPeriodBounds(db) {
+  const row = db
+    .prepare(
+      `SELECT MIN(d) AS min, MAX(d) AS max FROM (
+         SELECT MIN(date) AS d FROM receipts UNION ALL SELECT MAX(date) FROM receipts
+         UNION ALL SELECT MIN(date) FROM sales UNION ALL SELECT MAX(date) FROM sales
+       )`,
+    )
+    .get();
+  return { min: row.min, max: row.max };
+}

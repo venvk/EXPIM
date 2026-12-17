@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EXPIM · Управленческая аналитика</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b8dff'/%3E%3Cpath d='M9 21V13M16 21V9M23 21v-5' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topbar">
+    <div class="brand">
+      <div class="logo">E</div>
+      <div>
+        <h1>EXPIM · Управленческая аналитика</h1>
+        <span id="subtitle">Загрузка…</span>
+      </div>
+    </div>
+    <button class="btn" id="btn-sync" title="Имитация получения данных из Ozon и Wildberries">⟳ Синхронизировать с площадками</button>
+    <button class="btn" id="btn-receipt">+ Поступление</button>
+    <button class="btn primary" id="btn-sale">+ Продажа</button>
+    <button class="btn danger ghost" id="btn-reset" title="Вернуть исходные тестовые данные">Сбросить</button>
+  </div>
+
+  <div class="filters">
+    <span class="muted small" style="padding-left:6px">Период:</span>
+    <button class="chip" data-preset="all">Всё время</button>
+    <button class="chip" data-preset="dec">Декабрь</button>
+    <button class="chip" data-preset="week">Последние 3 дня</button>
+    <span class="muted small">с</span>
+    <input type="date" id="from">
+    <span class="muted small">по</span>
+    <input type="date" id="to">
+    <button class="btn ghost small" id="btn-clear" style="font-size:12.5px;padding:6px 10px">Сбросить период</button>
+    <span class="muted small" id="period-note" style="margin-left:auto"></span>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="grid">
+    <div class="card">
+      <header>
+        <h3>Результат по товарам</h3>
+        <span class="muted small">прибыль после расходов маркетплейсов</span>
+      </header>
+      <div id="chart-products"></div>
+    </div>
+    <div class="card">
+      <header>
+        <h3>Куда уходит выручка</h3>
+        <span class="muted small">структура</span>
+      </header>
+      <div id="chart-structure"></div>
+      <h4 class="muted small" style="margin:16px 0 8px">Расходы по площадкам</h4>
+      <div id="chart-marketplace-expenses"></div>
+    </div>
+  </div>
+
+  <div class="grid cols-3" style="margin-top:14px">
+    <div class="card">
+      <header><h3>Деньги в остатках</h3><span class="muted small" id="stock-sub"></span></header>
+      <div id="stock-summary"></div>
+    </div>
+    <div class="card">
+      <header><h3>Маржинальность</h3><span class="muted small">чистая, по площадкам</span></header>
+      <div id="chart-margin"></div>
+    </div>
+    <div class="card">
+      <header><h3>Контроль данных</h3></header>
+      <div id="health"></div>
+    </div>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button class="tab" data-tab="sales">Продажи</button>
+    <button class="tab" data-tab="receipts">Поступления</button>
+    <button class="tab" data-tab="stock">Остатки по партиям</button>
+    <button class="tab" data-tab="ledger">Журнал операций</button>
+    <button class="tab" data-tab="expenses">Расходы</button>
+    <button class="tab" data-tab="anomalies">Проверки (FIFO)</button>
+  </div>
+  <div class="card" id="tab-content"></div>
+
+</div>
+
+<div class="overlay" id="overlay" hidden>
+  <div class="modal" id="modal"></div>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

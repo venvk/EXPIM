@@ -1,0 +1,16 @@
+{
+  "name": "expim-analytics",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Прототип модуля управленческой аналитики (EXPIM): товарный учёт + финансовая отчётность, FIFO",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "seed": "node scripts/seed.js",
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test tests/"
+  }
+}

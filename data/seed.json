@@ -1,0 +1,38 @@
+{
+  "_comment": "Тестовые данные из задания. Расходы привязаны к конкретным продажам.",
+  "products": [
+    { "sku": "A", "name": "Товар А" },
+    { "sku": "B", "name": "Товар Б" }
+  ],
+  "marketplaces": [
+    { "code": "OZON", "name": "Ozon" },
+    { "code": "WB", "name": "Wildberries" }
+  ],
+  "marketplace_products": [
+    { "product": "A", "marketplace": "OZON", "external_id": "OZ-10001" },
+    { "product": "A", "marketplace": "WB", "external_id": "WB-20001" },
+    { "product": "B", "marketplace": "OZON", "external_id": "OZ-10002" }
+  ],
+  "receipts": [
+    { "date": "2025-12-01", "product": "A", "qty": 1, "unit_cost": 800 },
+    { "date": "2025-12-03", "product": "A", "qty": 3, "unit_cost": 1000 },
+    { "date": "2025-12-04", "product": "B", "qty": 5, "unit_cost": 600 }
+  ],
+  "sales": [
+    {
+      "date": "2025-12-05", "marketplace": "OZON", "product": "A",
+      "qty": 2, "unit_price": 1500, "external_key": "{mp}:sales:OZ-POST-9001",
+      "expenses": { "commission": 300, "logistics": 100, "ads": 150 }
+    },
+    {
+      "date": "2025-12-06", "marketplace": "WB", "product": "A",
+      "qty": 1, "unit_price": 1500, "external_key": "{mp}:sales:WB-SALE-5001",
+      "expenses": { "commission": 150, "logistics": 50, "ads": 100 }
+    },
+    {
+      "date": "2025-12-07", "marketplace": "OZON", "product": "B",
+      "qty": 2, "unit_price": 1200, "external_key": "{mp}:sales:OZ-POST-9002",
+      "expenses": { "commission": 240, "logistics": 120, "ads": 80 }
+    }
+  ]
+}
