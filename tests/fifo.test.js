@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeFifo, computeStock, averageCostOfSale } from '../src/fifo.js';
 
-test('FIFO списывает партии по порядку поступления (данные из задания)', () => {
+test('FIFO списывает партии по порядку поступления (исходные данные)', () => {
   const receipts = [
     { id: 1, product_id: 1, date: '2025-12-01', qty: 1, unit_cost: 800 },
     { id: 2, product_id: 1, date: '2025-12-03', qty: 3, unit_cost: 1000 },
