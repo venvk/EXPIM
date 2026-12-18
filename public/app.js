@@ -97,6 +97,9 @@ function renderKpis(s, salesCount) {
     return ` · ${d >= 0 ? '+' : '−'}${nf2.format(Math.abs(d))} % к прошлому периоду`;
   };
   const cards = [
+    // Главный вопрос собственника идёт первым и занимает больше места.
+    { key: 'profit', cls: `hero ${s.profit >= 0 ? 'good' : 'bad'}`, label: 'Чистая прибыль', value: money(s.profit),
+      sub: `маржа ${pct(s.margin_pct)}${cmp(s.profit, s.prev?.profit)}`, drill: { title: 'Чистая прибыль: из чего сложилась', pnl: true } },
     { key: 'revenue', cls: 'accent', label: 'Выручка', value: money(s.revenue),
       sub: `${salesCount} продаж${cmp(s.revenue, s.prev?.revenue)}`, drill: { title: 'Выручка: из каких операций сложилась', account: 'revenue' } },
     { key: 'cogs', cls: '', label: 'Себестоимость (FIFO)', value: money(s.cogs),
@@ -112,15 +115,13 @@ function renderKpis(s, salesCount) {
           sub: `ставка ${num(s.tax_rate_pct ?? 0)} %`,
           drill: { title: 'Налог: начисления за период', sourceType: 'tax' } }]
       : []),
-    { key: 'profit', cls: s.profit >= 0 ? 'good' : 'bad', label: 'Чистая прибыль', value: money(s.profit),
-      sub: `маржа ${pct(s.margin_pct)}${cmp(s.profit, s.prev?.profit)}`, drill: { title: 'Чистая прибыль: из чего сложилась', pnl: true } },
     { key: 'stock', cls: '', label: 'Деньги в остатках', value: money(s.stock_value),
       sub: `${num(s.stock_qty)} шт на складе`, tab: 'stock' },
   ];
   // Карточка становится кнопкой только если за ней есть действие: кнопка,
-  // которая ничего не делает,, лишний шаг для клавиатуры и скринридера.
+  // которая ничего не делает, это лишний шаг для клавиатуры и скринридера.
   const interactive = (c) => Boolean(c.tab || c.drill);
-  const inner = (c) => `<span class="lbl">${esc(c.label)} <span class="hint" aria-hidden="true">↗</span></span>
+  const inner = (c) => `<span class="lbl">${esc(c.label)}</span>
       <span class="val">${esc(c.value)}</span>
       <span class="sub">${esc(c.sub)}</span>`;
   $('#kpis').innerHTML = cards
@@ -143,9 +144,9 @@ function renderKpis(s, salesCount) {
 
 function renderStructure(s) {
   const parts = [
-    { name: 'Себестоимость', value: Math.max(s.cogs, 0), color: '#5b8dff' },
-    { name: 'Расходы площадок', value: Math.max(s.expenses, 0), color: '#f5a524' },
-    { name: 'Чистая прибыль', value: Math.max(s.profit, 0), color: '#32c07a' },
+    { name: 'Себестоимость', value: Math.max(s.cogs, 0), color: 'var(--muted-2)' },
+    { name: 'Расходы площадок', value: Math.max(s.expenses, 0), color: 'var(--warn)' },
+    { name: 'Чистая прибыль', value: Math.max(s.profit, 0), color: 'var(--pos)' },
   ];
   const total = parts.reduce((a, p) => a + p.value, 0) || 1;
   $('#chart-structure').innerHTML = `
@@ -183,7 +184,7 @@ function renderExpensesByMp() {
   $('#chart-marketplace-expenses').innerHTML = rows
     .map((r) => `<div class="barrow">
         <div class="name">${mpTag(r.marketplace)}</div>
-        <div class="track"><div class="fill" style="width:${(r.amount / max) * 100}%;background:linear-gradient(90deg,#f5a524,#ff8a3d)"></div></div>
+        <div class="track"><div class="fill" style="width:${(r.amount / max) * 100}%;background:var(--warn)"></div></div>
         <div class="amount">${money(r.amount)}</div>
       </div>`)
     .join('');
@@ -195,7 +196,7 @@ function renderMargin() {
     ? rows
         .map((r) => `<div class="barrow" title="Прибыль ${money(r.profit)}">
         <div class="name">${mpTag(r.sku)}</div>
-        <div class="track"><div class="fill ${r.margin_pct < 0 ? 'neg' : ''}" style="width:${Math.min(Math.abs(r.margin_pct), 100)}%;background:linear-gradient(90deg,#32c07a,#7ee2a8)"></div></div>
+        <div class="track"><div class="fill ${r.margin_pct < 0 ? 'neg' : ''}" style="width:${Math.min(Math.abs(r.margin_pct), 100)}%;background:var(--pos)"></div></div>
         <div class="amount ${sc(r.margin_pct)}">${pct(r.margin_pct)}</div>
       </div>`)
         .join('') +
@@ -207,13 +208,13 @@ function renderStock() {
   const { stock } = state.data;
   $('#stock-sub').textContent = `${num(stock.totals.qty)} шт`;
   $('#stock-summary').innerHTML = `
-    <div style="font-size:26px;font-weight:650">${money(stock.totals.value)}</div>
+    <div class="big">${money(stock.totals.value)}</div>
     <div class="small muted" style="margin-bottom:14px">вложено в товар по себестоимости</div>
     ${stock.by_product.length
       ? stock.by_product
           .map((r) => `<div class="barrow" title="Средняя себестоимость ${money(r.avg_cost)}">
         <div class="name">${esc(r.product)}</div>
-        <div class="track"><div class="fill" style="width:${(r.value / Math.max(stock.totals.value, 1)) * 100}%;background:linear-gradient(90deg,#a78bfa,#7b5cff)"></div></div>
+        <div class="track"><div class="fill" style="width:${(r.value / Math.max(stock.totals.value, 1)) * 100}%;background:var(--muted-2)"></div></div>
         <div class="amount">${money(r.value)} <span class="muted small">${num(r.qty)} шт</span></div>
       </div>`)
           .join('')
@@ -317,7 +318,7 @@ function renderTab() {
     box.innerHTML = e.rows.length
       ? `<header><h3>Расходы площадок</h3><span class="muted small">всего ${money(e.total)}</span></header>
       ${e.by_kind.map((k) => `<div class="barrow"><div class="name">${esc(KIND[k.kind] ?? k.kind)}</div>
-        <div class="track"><div class="fill" style="width:${(k.amount / Math.max(e.total, 1)) * 100}%;background:linear-gradient(90deg,#f5a524,#ffb45c)"></div></div>
+        <div class="track"><div class="fill" style="width:${(k.amount / Math.max(e.total, 1)) * 100}%;background:var(--warn)"></div></div>
         <div class="amount">${money(k.amount)}</div></div>`).join('')}
       <table style="margin-top:10px"><thead><tr><th>Дата</th><th>Товар</th><th>Площадка</th><th>Вид</th><th class="num">Сумма</th></tr></thead><tbody>
       ${e.rows.map((r) => `<tr class="clickable" data-sale="${r.sale_id}" tabindex="0" role="button"><td>${dmy(r.date)}</td><td>${esc(r.product)}</td>

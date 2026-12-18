@@ -5,8 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="EXPIM — управленческая аналитика: выручка, себестоимость по FIFO, расходы маркетплейсов Ozon и Wildberries, прибыль, маржинальность и товарные остатки.">
   <title>EXPIM · Управленческая аналитика</title>
+  <link rel="preload" href="/fonts/manrope-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/jetbrains-mono-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts.css">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b8dff'/%3E%3Cpath d='M9 21V13M16 21V9M23 21v-5' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c9a227'/%3E%3Cpath d='M9 21V13M16 21V9M23 21v-5' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
 </head>
 <body>
 <a class="skip" href="#main">Перейти к содержанию</a>
@@ -28,23 +33,32 @@
   </header>
 
   <div class="filters">
-    <span class="muted small" style="padding-left:6px">Период:</span>
+    <span class="label">Период</span>
     <button class="chip" data-preset="all" aria-pressed="true">Всё время</button>
     <button class="chip" data-preset="month" aria-pressed="false">Месяц</button>
     <button class="chip" data-preset="quarter" aria-pressed="false">Квартал</button>
     <button class="chip" data-preset="year" aria-pressed="false">Год</button>
     <button class="chip" data-preset="dec" aria-pressed="false">Декабрь</button>
     <button class="chip" data-preset="week" aria-pressed="false">Последние 3 дня</button>
-    <span class="muted small">с</span>
-    <input type="date" id="from" aria-label="Начало периода">
-    <span class="muted small">по</span>
-    <input type="date" id="to" aria-label="Конец периода">
-    <button class="btn ghost small" id="btn-clear" style="font-size:12.5px;padding:6px 10px">Сбросить период</button>
-    <span class="muted small" id="period-note" style="margin-left:auto"></span>
+    <span class="range">
+      <span class="muted small">с</span>
+      <input type="date" id="from" aria-label="Начало периода">
+      <span class="muted small">по</span>
+      <input type="date" id="to" aria-label="Конец периода">
+    </span>
+    <button class="btn ghost reset-period" id="btn-clear">Сбросить период</button>
+    <span class="period-note" id="period-note"></span>
   </div>
 
   <h2 class="sr-only">Показатели компании</h2>
-  <div class="kpis" id="kpis"></div>
+  <div class="kpis" id="kpis">
+    <div class="kpi hero"><div class="skel w40"></div><div class="skel w70"></div></div>
+    <div class="kpi"><div class="skel w40"></div><div class="skel w70"></div></div>
+    <div class="kpi"><div class="skel w40"></div><div class="skel w70"></div></div>
+    <div class="kpi"><div class="skel w40"></div><div class="skel w70"></div></div>
+    <div class="kpi"><div class="skel w40"></div><div class="skel w70"></div></div>
+    <div class="kpi"><div class="skel w40"></div><div class="skel w70"></div></div>
+  </div>
 
   <div class="grid">
     <div class="card">
@@ -60,12 +74,12 @@
         <span class="muted small">из чего состоит</span>
       </div>
       <div id="chart-structure"></div>
-      <h4 class="muted small" style="margin:16px 0 8px">Расходы по площадкам</h4>
+      <h4 class="subhead">Расходы по площадкам</h4>
       <div id="chart-marketplace-expenses"></div>
     </div>
   </div>
 
-  <div class="grid cols-3" style="margin-top:14px">
+  <div class="grid trio">
     <div class="card">
       <div class="card-head"><h3>Деньги в остатках</h3><span class="muted small" id="stock-sub"></span></div>
       <div id="stock-summary"></div>
