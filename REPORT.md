@@ -2,8 +2,9 @@
 
 Прототип модуля управленческой аналитики для компании, которая торгует на Ozon и Wildberries.
 
-Запуск: `npm start`, дальше http://localhost:3000. Тесты: `npm test` (51 штука). Внешних
-зависимостей нет, только встроенные модули Node: `node:sqlite`, `node:http`, `node:test`.
+Запуск: `npm start` или `docker compose up -d --build`, дальше http://localhost:3000.
+Тесты: `npm test` (51 штука). Внешних зависимостей нет, только встроенные модули Node:
+`node:sqlite`, `node:http`, `node:test`.
 
 Ниже разобрано каждое требование задания: что просили, что сделано, где смотреть и как
 проверить. Отдельно перечислено, что нашли аудиты и что осталось незакрытым.
@@ -14,6 +15,7 @@
 |---|---|
 | Архитектура, схема БД, обоснование | `ARCHITECTURE.md`, `src/schema.sql` |
 | Прототип | `src/`, `public/`, запуск через `npm start` |
+| Контейнер | `Dockerfile`, `docker-compose.yml`, `.dockerignore` |
 | Ответы на третье задание | `ANSWERS.md` |
 | Отчётный SQL-запрос | `sql/report_sales_pnl.sql`, `GET /api/sql-report` |
 | Тесты | `tests/`, 51 тест |
@@ -148,6 +150,8 @@ DDL в `src/schema.sql`. Ограничения целостности стоя�
 SQLite через встроенный `node:sqlite`, файл `data/expim.db`, тестовые данные в
 `data/seed.json`. Имитация API площадок в `src/mocks/marketplaces.js`: выгрузка продаж,
 правка задним числом и отчёты о выплатах. Запуск без сборки и без установки зависимостей.
+В контейнере: `docker compose up -d --build`, образ на `node:22-alpine`, база и seed в томе
+`expim-data`, healthcheck опрашивает главную страницу.
 
 Отчётный запрос лежит отдельным файлом `sql/report_sales_pnl.sql`, с именованными
 параметрами `:from` и `:to`, и выполняется приложением через `GET /api/sql-report`.

@@ -1,0 +1,16 @@
+services:
+  expim:
+    build: .
+    image: expim-analytics
+    ports:
+      - "${EXPIM_PORT:-3000}:3000"
+    environment:
+      EXPIM_VIEWER_TOKEN: ${EXPIM_VIEWER_TOKEN:-}
+      EXPIM_OPERATOR_TOKEN: ${EXPIM_OPERATOR_TOKEN:-}
+      EXPIM_ADMIN_TOKEN: ${EXPIM_ADMIN_TOKEN:-}
+    volumes:
+      - expim-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  expim-data:

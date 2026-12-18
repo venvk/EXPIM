@@ -1,0 +1,7 @@
+.git
+.github
+.playwright-mcp
+node_modules
+data/expim.db
+*.log
+.DS_Store

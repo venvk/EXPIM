@@ -17,6 +17,23 @@ npm start             # http://localhost:3000
 
 База `data/expim.db` создаётся и наполняется тестовыми данными при первом старте.
 
+## Запуск в Docker
+
+Нужен только Docker: версия Node и системные библиотеки внутри образа.
+
+```bash
+docker compose up -d --build     # http://localhost:3000
+docker compose logs -f
+docker compose down              # остановить, база остаётся в томе expim-data
+docker compose down -v           # остановить и удалить базу
+```
+
+Порт снаружи меняется переменной: `EXPIM_PORT=8080 docker compose up -d`.
+Токены ролей кладутся в `.env` рядом с `docker-compose.yml` (имена те же, что ниже).
+Без compose: `docker build -t expim-analytics .`,
+`docker run --rm -p 3000:3000 -v expim-data:/app/data expim-analytics`.
+Тесты в образе: `docker run --rm expim-analytics npm test`.
+
 ## Команды
 
 ```bash
