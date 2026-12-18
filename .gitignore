@@ -2,3 +2,4 @@
 node_modules/
 *.log
 data/expim.db
+.DS_Store
