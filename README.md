@@ -32,7 +32,7 @@ docker compose down -v           # остановить и удалить баз
 Токены ролей кладутся в `.env` рядом с `docker-compose.yml` (имена те же, что ниже).
 Без compose: `docker build -t expim-analytics .`,
 `docker run --rm -p 3000:3000 -v expim-data:/app/data expim-analytics`.
-Тесты в образе: `docker run --rm expim-analytics npm test`.
+Тесты запускаются локально (`npm test`), в образ они не входят.
 
 ## Команды
 

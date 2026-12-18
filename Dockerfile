@@ -11,7 +11,6 @@ COPY src ./src
 COPY scripts ./scripts
 COPY sql ./sql
 COPY public ./public
-COPY tests ./tests
 COPY data/seed.json ./data/seed.json
 
 RUN mkdir -p /app/data && chown -R node:node /app

@@ -2,6 +2,7 @@
 .github
 .playwright-mcp
 node_modules
+tests
 data/expim.db
 *.log
 .DS_Store
