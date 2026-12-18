@@ -17,8 +17,8 @@ jobs:
       - name: Версия Node
         run: node --version
 
-      - name: Синтаксис клиента
-        run: node --check public/app.js
+      - name: Синтаксис модулей и клиента
+        run: npm run lint
 
       - name: Автотесты бизнес-логики
         run: npm test

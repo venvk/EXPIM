@@ -8,6 +8,7 @@ services:
       EXPIM_VIEWER_TOKEN: ${EXPIM_VIEWER_TOKEN:-}
       EXPIM_OPERATOR_TOKEN: ${EXPIM_OPERATOR_TOKEN:-}
       EXPIM_ADMIN_TOKEN: ${EXPIM_ADMIN_TOKEN:-}
+      EXPIM_TOKEN: ${EXPIM_TOKEN:-}
     volumes:
       - expim-data:/app/data
     restart: unless-stopped
